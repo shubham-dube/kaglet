@@ -15,12 +15,16 @@ December 2026. **Live** = seen by us on Kaggle.
 | Binary frames work both ways on control (1 MB up, 4 MB down, < 0.1 s locally)             | Testbed  | spike                                     |
 | Reconnecting with the same `session_id` continues a running cell; a line may be lost      | Testbed  | spike: ipykernel 6.17.1 lost 1 of 6 lines |
 | **Kaggle's proxy passes our control messages through**                                    | **Unproven** | [live check](../guides/live-check.md) step 3 |
-| The public API has `CreateKernelSession` ("interactive session"), `CancelKernelSession`   | Source   | `kagglesdk` 0.1.40; not in the official CLI |
-| `CreateKernelSession` works for ordinary accounts                                         | Unproven | live check step 7                         |
+| The public API has `CreateKernelSession` ("interactive session"), `CancelKernelSession`   | Source   | `kagglesdk` 0.1.40; not in the official CLI. kaglet uses only Cancel |
+| Closing the browser window leaves the session running                                     | Unproven | live check step 7                         |
 | No public API returns the Jupyter address                                                 | Source   | `kagglesdk` 0.1.40, all services searched |
 | `kagglehub` attaches datasets, models and competitions from inside a session              | Source   | `kagglehub` 1.0.4, `kaggle_cache_resolver.py` |
 | Interactive GPU: 1 session; hard limit 12 h; idle limit about 40–60 min                   | Reported | `rnt`                                     |
 | Kaggle's terms on remote access                                                           | Unknown  | The page did not load for our tools; read it yourself |
+
+**What passes on the testbed, with both ipykernels** (`tests/run.sh`): cells, sync, files, jobs and terminals through
+cut connections; ports; `ssh` with Windows' own client; `up` with a real Chrome against a pretend Kaggle website.
+**Never tried anywhere:** `input add`, `login` on the real site, and `shell` or `repl` typed by hand in a Windows console.
 
 **A trap we found on the testbed:** ipykernel announces "busy" and "idle" for control messages too, and
 `jupyter_server` 2.12.5 believes them. After any control message, `GET /api/kernels` says `idle` even while a cell

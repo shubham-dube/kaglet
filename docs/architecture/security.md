@@ -23,6 +23,8 @@ current user; elsewhere files are `0600` in a `0700` folder. Writes are atomic.
   so a web page you visit cannot reach it.
 - **The kaglet browser window** is controlled over a debugging port on loopback, only while `kaglet up`/`login` runs.
   kaglet looks at WebSocket addresses on `kaggle.com` pages and nothing else. It does not copy cookies.
+- **`kaglet ssh`** makes its own key pair, readable only by you, and the server listens on loopback only. kaglet reads
+  the server's host key over its own connection and pins it, so ssh refuses any other server.
 
 ## Being a good guest
 

@@ -796,8 +796,10 @@ def job_stop(call, buffers, id, grace=5, sig="TERM"):
                 os.killpg(meta["pid"], signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            sig = "KILL"
+        if job_state(meta)[0] != "done":  # killed, or stopped before its wrapper was ready to write this
             with open(os.path.join(job_dir(id), "exit"), "w") as f:
-                f.write("137")
+                f.write({"INT": "130", "KILL": "137"}.get(sig, "143"))
     state, code = job_state(meta)
     return {"state": state, "exit": code}
 

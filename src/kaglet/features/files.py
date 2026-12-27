@@ -14,7 +14,7 @@ from typing import Any, BinaryIO
 
 from ..agent.link import AgentLink, Reply
 from ..errors import Conflict, KagletError, NotFound, RemoteError
-from ..state import replace_file
+from ..state import is_link, replace_file
 
 PIECE = 512 * 1024
 AHEAD = 8  # pieces on the way at once
@@ -148,7 +148,7 @@ def check_destination(target: Path) -> None:
     for folder in target.absolute().parents:
         if folder == here or not folder.is_relative_to(here):
             return
-        if folder.is_symlink() or folder.is_junction():
+        if is_link(folder):
             raise KagletError(f"{folder} is a link; not writing through it", code="unsafe_destination")
 
 

@@ -1,0 +1,33 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  all:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: bash testbed/build.sh
+      - run: |
+          docker run -d -p 127.0.0.1:18881:8888 kaglet-testbed:latest
+          docker run -d -p 127.0.0.1:18882:8888 kaglet-testbed:old
+          for p in 18881 18882; do
+            curl -sf --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:$p/k/1/test-token/proxy/api
+          done
+      - run: bash tests/run.sh
+  unit:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv run --python ${{ matrix.python }} pytest tests/unit

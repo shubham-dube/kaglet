@@ -21,8 +21,8 @@ consumes them, so a slow reader never fills memory on either side.
 Control has no limit, and a reply goes only to the client that asked.
 
 **Loading.** The agent's source is sent once as a silent cell and lives in `sys.modules["_kaglet_agent"]`; nothing is
-added to the user's namespace. `ping` returns its version and a random `epoch`. A different version is replaced; a
-new epoch means the kernel restarted.
+added to the user's namespace. `ping` returns its version and a random `epoch`. A different version is replaced; the same
+version is left alone, because another kaglet command may be using it. A new epoch means the kernel restarted.
 
 **Threads.** The control thread only hands work over: each operation runs in its own thread, and replies are queued
 back to the control thread's event loop, because ZeroMQ sockets may be used from one thread only.
@@ -35,8 +35,8 @@ replies return as a `display_data` with type `application/vnd.kaglet+json` (buff
 | Group   | Operations                                                                     |
 | ------- | ------------------------------------------------------------------------------ |
 | General | `ping`, `stats`, `vars`, `cell.status`, `flow.ack`, `stream.cancel`            |
-| Files   | `fs.list`, `fs.stat`, `fs.read`, `fs.write`, `fs.commit`, `fs.remove`, `fs.mkdir`, `fs.move` |
-| Sync    | `sync.plan`, `sync.apply`, `mod.stale`, `mod.evict`                            |
-| Jobs    | `job.start`, `job.list`, `job.follow`, `job.stop`, `job.remove`                |
+| Files   | `fs.list`, `fs.stat`, `fs.read`, `fs.write`, `fs.commit`, `fs.abort`, `fs.remove`, `fs.mkdir`, `fs.move` |
+| Sync    | `sync.plan`, `sync.apply`, `mod.evict`                            |
+| Jobs    | `job.start`, `job.list`, `job.read` (waits up to a few seconds for more), `job.stop`, `job.remove`                |
 | Streams | `term.open`, `term.resize`, `tcp.open`, `stream.write`, `stream.eof`           |
 | Kaggle  | `input.attach`                                                                 |

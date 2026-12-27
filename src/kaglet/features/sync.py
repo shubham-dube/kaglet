@@ -17,6 +17,7 @@ from pathspec import GitIgnoreSpec
 from ..agent.link import AgentLink
 from ..config import Config
 from ..errors import Conflict, KagletError, UsageError
+from ..state import is_link
 from .files import Progress, sha_of, upload
 
 DEFAULT_IGNORE = """
@@ -133,7 +134,7 @@ def scan(config: Config) -> Scan:
         with os.scandir(config.root / folder) as entries:
             for entry in sorted(entries, key=lambda e: e.name):
                 rel = f"{folder}/{entry.name}" if folder else entry.name
-                if entry.is_symlink() or entry.is_junction():
+                if is_link(entry):
                     if not ignore.ignored(rel, False):
                         out.links.append(rel)
                     continue

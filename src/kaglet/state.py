@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -123,3 +124,12 @@ class Store:
 
     def clear(self) -> None:
         self._path.unlink(missing_ok=True)
+
+
+def is_link(path: Path | os.DirEntry[str]) -> bool:
+    """A symlink, or a Windows junction (is_junction needs Python 3.12). False if there is nothing."""
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(found.st_mode) or getattr(found, "st_reparse_tag", 0) == 0xA0000003  # MOUNT_POINT

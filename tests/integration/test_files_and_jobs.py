@@ -108,8 +108,10 @@ async def test_job_stop_and_matplotlib_backend(agent):
     reply = (await agent.call("job.stop", id=job["id"], grace=0.5)).data
     assert reply == {"state": "done", "exit": 137}
     assert b"module://" not in (await output(agent, job["id"]))[0]
-    polite = await jobs.start(agent, ["sleep", "60"], cwd="/tmp")
-    assert (await agent.call("job.stop", id=polite["id"])).data["exit"] == 143
+    for pause in (0, 0.02, 0.05, 0.1, 0.4):  # also while it is only just starting
+        polite = await jobs.start(agent, ["sleep", "60"], cwd="/tmp")
+        await asyncio.sleep(pause)
+        assert (await agent.call("job.stop", id=polite["id"])).data == {"state": "done", "exit": 143}
     with pytest.raises(NotFound):
         await jobs.start(agent, "true", cwd="/nowhere")
 

@@ -49,6 +49,7 @@ ignore = ["E501", "S101", "S603", "S607", "SIM105", "SIM117", "ASYNC109", "ASYNC
 
 [tool.mypy]
 strict = true
+python_version = "3.11"
 files = ["src"]
 exclude = ["src/kaglet/agent/remote.py"]
 
