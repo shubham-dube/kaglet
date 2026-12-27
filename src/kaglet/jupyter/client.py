@@ -1,0 +1,209 @@
+"""Kaggle's Jupyter server: a few REST calls, and one WebSocket that puts itself back together."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from types import TracebackType
+from typing import Any, Self
+
+import aiohttp
+
+from ..errors import KagletError, LinkLost, NotConnected, OutcomeUnknown, RemoteError
+from ..redact import redact
+from . import framing
+from .framing import Message
+from .url import ORIGIN
+
+log = logging.getLogger(__name__)
+
+RECONNECT_FOR = 60.0
+_GONE = {401, 403, 404, 410}
+
+
+class SessionEnded(NotConnected):
+    code = "session_ended"
+
+    def __init__(self) -> None:
+        super().__init__("The Kaggle session has ended, or its address has expired.")
+
+
+class JupyterServer:
+    def __init__(self, base_url: str):
+        self.base_url = base_url
+        self.http = aiohttp.ClientSession(
+            headers={"Origin": ORIGIN},
+            cookie_jar=aiohttp.DummyCookieJar(),
+            timeout=aiohttp.ClientTimeout(total=30, connect=15),
+        )
+
+    async def close(self) -> None:
+        await self.http.close()
+
+    async def _call(self, method: str, path: str, *, tries: int = 1) -> Any:
+        while True:
+            tries -= 1
+            try:
+                async with self.http.request(method, self.base_url + path, allow_redirects=False) as reply:
+                    if reply.status in _GONE:
+                        raise SessionEnded
+                    if reply.status >= 500 and tries > 0:
+                        await asyncio.sleep(0.5)
+                        continue
+                    if reply.status >= 300:
+                        raise RemoteError(f"Kaggle's Jupyter server answered {reply.status}")
+                    if reply.status == 204:
+                        return None
+                    try:
+                        return await reply.json()
+                    except (aiohttp.ContentTypeError, ValueError):
+                        raise RemoteError("Kaggle answered with a web page instead of data") from None
+            except (aiohttp.ClientError, TimeoutError) as e:
+                if tries > 0:
+                    await asyncio.sleep(0.5)
+                    continue
+                if method == "GET":
+                    raise LinkLost(f"Could not reach the session: {redact(str(e)) or type(e).__name__}") from None
+                raise OutcomeUnknown(
+                    f"No answer from Kaggle to {path.rsplit('/', 1)[-1]}; it may have happened"
+                ) from None
+
+    async def kernels(self) -> list[dict[str, Any]]:
+        value = await self._call("GET", "/api/kernels", tries=3)
+        if not isinstance(value, list):
+            raise RemoteError("Kaggle's kernel list was not a list")
+        return value
+
+    async def kernel_state(self, kernel_id: str) -> str:
+        for kernel in await self.kernels():
+            if kernel.get("id") == kernel_id:
+                return str(kernel.get("execution_state", "unknown"))
+        return "missing"
+
+    async def interrupt(self, kernel_id: str) -> None:
+        await self._call("POST", f"/api/kernels/{kernel_id}/interrupt")
+
+    async def restart(self, kernel_id: str) -> None:
+        await self._call("POST", f"/api/kernels/{kernel_id}/restart")
+
+
+class Restored:
+    """Placed in every inbox after a reconnect: messages may have been missed."""
+
+
+class Dead:
+    """Placed in every inbox when the kernel died under us."""
+
+
+Item = Message | Restored | Dead | KagletError
+
+
+class KernelSocket:
+    """One WebSocket for any number of conversations, sorted by the message they answer.
+
+    After a drop it reconnects with the same session id, so that Jupyter keeps sending us the replies to messages
+    sent before the drop. It never sends anything again by itself.
+    """
+
+    def __init__(self, server: JupyterServer, kernel_id: str):
+        self.server = server
+        self.kernel_id = kernel_id
+        self.session = uuid.uuid4().hex
+        self.drops = 0
+        self._ws: aiohttp.ClientWebSocketResponse | None = None
+        self._up = asyncio.Event()
+        self._inboxes: dict[str, asyncio.Queue[Item]] = {}
+        self._reader: asyncio.Task[None] | None = None
+        self._failed: KagletError | None = None
+
+    async def __aenter__(self) -> Self:
+        await self._connect()
+        self._reader = asyncio.create_task(self._read())
+        return self
+
+    async def __aexit__(self, *_: type[BaseException] | BaseException | TracebackType | None) -> None:
+        if self._reader:
+            self._reader.cancel()
+            await asyncio.gather(self._reader, return_exceptions=True)
+        if self._ws:
+            await self._ws.close()
+
+    async def _connect(self) -> None:
+        url = f"{self.server.base_url}/api/kernels/{self.kernel_id}/channels?session_id={self.session}"
+        try:
+            self._ws = await self.server.http.ws_connect(
+                url, heartbeat=20, max_msg_size=0, timeout=aiohttp.ClientWSTimeout(ws_close=3)
+            )
+        except aiohttp.WSServerHandshakeError as e:
+            if e.status in _GONE:
+                raise SessionEnded from None
+            raise LinkLost(f"Kaggle refused the connection ({e.status})") from None
+        except (aiohttp.ClientError, TimeoutError) as e:
+            raise LinkLost(f"Could not connect: {redact(str(e)) or type(e).__name__}") from None
+        self._up.set()
+
+    async def _read(self) -> None:
+        while True:
+            assert self._ws is not None
+            async for frame in self._ws:
+                if frame.type in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
+                    self._deliver(framing.decode(frame.data))
+            self._up.clear()
+            self.drops += 1
+            log.info("Connection lost; reconnecting")
+            try:
+                await self._reconnect()
+            except KagletError as e:
+                self._failed = e
+                self._up.set()
+                self._broadcast(e)
+                return
+            self._broadcast(Restored())
+
+    async def _reconnect(self) -> None:
+        until, delay = time.monotonic() + RECONNECT_FOR, 0.25
+        while True:
+            try:
+                return await self._connect()
+            except LinkLost:
+                if time.monotonic() + delay > until:
+                    raise LinkLost("The connection was lost and did not come back within a minute.") from None
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 5)
+
+    def _deliver(self, message: Message | None) -> None:
+        if message is None:
+            return
+        if message["header"]["msg_type"] == "status" and message["content"].get("execution_state") in (
+            "restarting",
+            "autorestarting",
+            "dead",
+        ):
+            self._broadcast(Dead())
+        elif inbox := self._inboxes.get(message["parent_id"]):
+            inbox.put_nowait(message)
+
+    def _broadcast(self, item: Item) -> None:
+        for inbox in self._inboxes.values():
+            inbox.put_nowait(item)
+
+    def open(self, message: Message) -> asyncio.Queue[Item]:
+        """The inbox for replies to `message`. Open it before sending; close it when done."""
+        inbox = self._inboxes[message["header"]["msg_id"]] = asyncio.Queue()
+        return inbox
+
+    def close(self, message: Message) -> None:
+        self._inboxes.pop(message["header"]["msg_id"], None)
+
+    async def send(self, message: Message) -> None:
+        await self._up.wait()
+        if self._failed:
+            raise self._failed
+        assert self._ws is not None
+        data = framing.encode(message)
+        try:
+            await (self._ws.send_str(data) if isinstance(data, str) else self._ws.send_bytes(data))
+        except (aiohttp.ClientError, ConnectionError, RuntimeError) as e:
+            raise OutcomeUnknown("The connection dropped while sending") from e

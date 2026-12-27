@@ -1,0 +1,125 @@
+"""Files on the runtime."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import click
+
+from ..errors import Conflict, NotFound, UsageError
+from ..features import files
+from .app import App, command
+from .output import size
+
+
+@click.command()
+@click.argument("path", default=".")
+@click.option("-r", "--recursive", is_flag=True)
+@command
+async def ls(app: App, path: str, recursive: bool) -> None:
+    """List files. Paths start at /kaggle/working; /kaggle/input works too."""
+    async with app.agent() as agent:
+        found = (await agent.call("fs.list", path=path, recursive=recursive, timeout=120)).data
+    app.out.data = found
+    rows = []
+    for e in found["entries"]:
+        when = time.strftime("%b %d %H:%M", time.localtime(e["mtime_ns"] / 1e9))
+        rows.append(
+            [size(e["size"]) if e["type"] == "file" else "", when, e["path"] + ("/" if e["type"] == "dir" else "")]
+        )
+    app.out.table(rows, "size", "changed", found["root"])
+    if found["cut"]:
+        app.out.warn("The list was cut; ask for a smaller folder.")
+
+
+@click.command()
+@click.argument("path")
+@command
+async def cat(app: App, path: str) -> None:
+    """Print a file."""
+    async with app.agent() as agent:
+        async for piece in files.read(agent, path):
+            app.out.raw(piece)
+
+
+@click.command()
+@click.argument("paths", nargs=-1, required=True)
+@click.option("-o", "--output", type=click.Path(path_type=Path), default=Path("outputs"), show_default=True)
+@click.option("--force", is_flag=True, help="Replace local files that are different.")
+@command
+async def get(app: App, paths: tuple[str, ...], output: Path, force: bool) -> None:
+    """Download files, folders or patterns: kaglet get models "logs/**/*.csv"
+
+    Any size. Run it again after a break and it continues.
+    """
+    async with app.agent() as agent:
+        found = await files.find(agent, paths)
+        targets = [(remote, files.local_path(output, name)) for remote, name, _ in found]
+        if len({str(t).casefold() for _, t in targets}) != len(targets):
+            raise UsageError("Two of these would be saved under the same name; get them separately.")
+        saved, same = [], 0
+        with app.out.progress("Downloading", sum(n for *_, n in found)) as progress:
+            for remote, target in targets:
+                if await files.download(agent, remote, target, force=force, progress=progress):
+                    saved.append(str(target))
+                else:
+                    same += 1
+    app.out.data = {"saved": saved, "unchanged": same}
+    for path in saved[:20]:
+        app.out.done(path)
+    app.out.done(f"{len(saved)} saved, {same} already here")
+
+
+@click.command()
+@click.argument("sources", nargs=-1, required=True, type=click.Path(exists=True, path_type=Path))
+@click.argument("target")
+@click.option("--force", is_flag=True, help="Replace files that are different on the runtime.")
+@command
+async def put(app: App, sources: tuple[Path, ...], target: str, force: bool) -> None:
+    """Upload files or folders of any size: kaglet put weights.pt models/"""
+    async with app.agent() as agent:
+        try:
+            folder = (await agent.call("fs.stat", path=target)).data["type"] == "dir"
+        except NotFound:
+            folder = target.endswith("/") or len(sources) > 1
+        plan: list[tuple[Path, str]] = []
+        for source in sources:
+            base = f"{target.rstrip('/')}/{source.resolve().name}" if folder else target
+            if source.is_dir():
+                inside = sorted(p for p in source.rglob("*") if p.is_file() and not p.is_symlink())
+                plan += [(p, f"{base}/{p.relative_to(source).as_posix()}") for p in inside]
+            else:
+                plan.append((source, base))
+        sent, same = [], 0
+        with app.out.progress("Uploading", sum(p.stat().st_size for p, _ in plan)) as progress:
+            for source, remote in plan:
+                try:
+                    there = (await agent.call("fs.stat", path=remote, sha=True, timeout=files.HASH_TIMEOUT)).data
+                except NotFound:
+                    there = None
+                if there and there.get("sha256") == files.sha_of(source):
+                    same += 1
+                    continue
+                if there and not force:
+                    raise Conflict(f"{remote} is different on the runtime.", hint="Use --force to replace it.")
+                with source.open("rb") as f:
+                    await files.upload(agent, f, remote, progress)
+                sent.append(remote)
+    app.out.data = {"sent": sent, "unchanged": same}
+    app.out.done(f"{len(sent)} sent, {same} already there")
+
+
+@click.command()
+@click.argument("paths", nargs=-1, required=True)
+@click.option("-r", "--recursive", is_flag=True, help="Folders with everything in them.")
+@command
+async def rm(app: App, paths: tuple[str, ...], recursive: bool) -> None:
+    """Delete files on the runtime."""
+    async with app.agent() as agent:
+        gone = [(await agent.call("fs.remove", path=p, recursive=recursive)).data["path"] for p in paths]
+    app.out.data["removed"] = gone
+    app.out.done("\n".join(f"Removed {p}" for p in gone))
+
+
+COMMANDS = [ls, cat, get, put, rm]

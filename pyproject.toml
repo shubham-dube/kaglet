@@ -1,0 +1,63 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kaglet"
+dynamic = ["version"]
+description = "Work on a live Kaggle runtime from your own editor and terminal."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Shubham Dubey" }]
+requires-python = ">=3.11"
+keywords = ["kaggle", "jupyter", "gpu", "remote", "notebook", "cli"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering",
+]
+dependencies = [
+  "aiohttp>=3.10",
+  "click>=8.1.7",
+  "pathspec>=0.12",
+  "rich>=13.7",
+  "watchfiles>=0.24",
+]
+
+[project.scripts]
+kaglet = "kaglet.cli.main:main"
+
+[dependency-groups]
+dev = ["mypy>=1.13", "pytest>=8.3", "pytest-asyncio>=0.25", "pytest-xdist>=3.6", "ruff>=0.8"]
+
+[tool.hatch.version]
+path = "src/kaglet/__init__.py"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "RUF", "SIM", "S"]
+ignore = ["E501", "S101", "S603", "S607", "SIM105", "SIM117", "ASYNC109", "ASYNC240", "RUF001", "RUF002", "RUF003", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/kaglet/agent/remote.py" = ["UP", "B", "S", "SIM", "RUF", "E731"] # runs on Kaggle's Python, 3.9+
+"tests/**" = ["S", "ASYNC", "SIM"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+exclude = ["src/kaglet/agent/remote.py"]
+
+[[tool.mypy.overrides]]
+module = "kaglet.agent.remote"
+ignore_errors = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-q"
+markers = ["testbed: needs Docker (a copy of Kaggle's runtime)"]
