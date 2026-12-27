@@ -13,7 +13,7 @@ from .. import __version__
 from ..config import FILE, Config, parse_notebook, render, slug
 from ..errors import KagletError, NotConnected, NotSignedIn, UsageError
 from ..features.sync import scan
-from ..jupyter.url import parse_address
+from ..jupyter.url import kernel_in, parse_address
 from ..kaggle import browser
 from ..kaggle.api import KaggleApi, find_credentials
 from ..runtime import Runtime, discover, open_runtime
@@ -49,7 +49,7 @@ async def login(app: App) -> None:
 
 async def _use(app: App, address: str) -> Route:
     base, run_id = parse_address(address)
-    route = await discover(base, run_id)
+    route = await discover(base, run_id, kernel_in(address))
     app.store.save(route)
     return route
 
@@ -84,7 +84,7 @@ async def up(app: App, notebook: str | None, new: bool, timeout: float) -> None:
     saved = app.store.load()
     if saved and not new and not notebook:
         try:
-            route = await discover(saved.base_url, saved.run_id)
+            route = await discover(saved.base_url, saved.run_id, saved.kernel_id)
             app.store.save(route)
             return await _welcome(app, route, app.wait)
         except NotConnected:
@@ -184,17 +184,18 @@ async def disconnect(app: App) -> None:
 async def status(app: App) -> None:
     """Is there a session, and what is it doing?"""
     async with app.runtime() as runtime:
-        state = await runtime.server.kernel_state(runtime.route.kernel_id)
         out = app.out
-        out.data = {"run_id": runtime.route.run_id, "kernel": state, "jobs": None}
-        out.done(f"Session {runtime.route.run_id}: kernel {state}")
+        out.data = {"run_id": runtime.route.run_id, "kernel": "busy", "jobs": None}
         try:
             agent = await runtime.agent()
         except KagletError as e:
             if e.code != "busy":
                 raise
+            out.done(f"Session {runtime.route.run_id}: kernel busy")
             out.done("kaglet is not loaded in this kernel yet; it will be when the cell ends.")
             return
+        out.data["kernel"] = "busy" if await runtime.busy() else "idle"
+        out.done(f"Session {runtime.route.run_id}: kernel {out.data['kernel']}")
         jobs = [j for j in (await agent.call("job.list")).data["jobs"] if j["state"] == "running"]
         out.data["jobs"] = jobs
         out.done(f"{len(jobs)} job(s) running")
@@ -228,9 +229,8 @@ async def doctor(app: App) -> int:
         note("Kaggle API", False, f"{e} {e.hint or ''}")
     try:
         async with app.runtime() as runtime:
-            state = await runtime.server.kernel_state(runtime.route.kernel_id)
-            note("session", True, f"{runtime.route.run_id}, kernel {state}")
             agent = await runtime.agent(app.wait)
+            note("session", True, f"{runtime.route.run_id}, kernel {'busy' if await runtime.busy() else 'idle'}")
             note("agent", True, f"version {runtime.info['version']}, Python {runtime.info['python']}")
             text = "yes" if agent.streaming else "Kaggle's server does not pass control messages; one thing at a time"
             note("works while busy", agent.streaming, text)

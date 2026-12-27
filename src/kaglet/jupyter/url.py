@@ -12,6 +12,12 @@ _HELP = "In the notebook: Run → Kaggle Jupyter Server → copy the VS Code Com
 _PROXY_PATH = re.compile(r"/k/(\d+)/([\w.~=-]+)/proxy(?:/.*)?")
 
 
+def kernel_in(text: str) -> str | None:
+    """The kernel, when the address goes all the way to one, as the page's own WebSocket does."""
+    found = re.search(r"/api/kernels/([0-9a-f-]{36})(?:/|\?|$)", text.strip())
+    return found[1] if found else None
+
+
 def parse_address(text: str) -> tuple[str, str]:
     """Return (base url, run id). Accepts Kaggle's address, in its https or wss form, or a loopback server."""
     try:

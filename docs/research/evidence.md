@@ -21,3 +21,10 @@ December 2026. **Live** = seen by us on Kaggle.
 | `kagglehub` attaches datasets, models and competitions from inside a session              | Source   | `kagglehub` 1.0.4, `kaggle_cache_resolver.py` |
 | Interactive GPU: 1 session; hard limit 12 h; idle limit about 40–60 min                   | Reported | `rnt`                                     |
 | Kaggle's terms on remote access                                                           | Unknown  | The page did not load for our tools; read it yourself |
+
+**A trap we found on the testbed:** ipykernel announces "busy" and "idle" for control messages too, and
+`jupyter_server` 2.12.5 believes them. After any control message, `GET /api/kernels` says `idle` even while a cell
+runs. kaglet therefore asks the kernel itself (or its agent), never that flag.
+
+**A second trap:** Jupyter accepts the WebSocket before its channels exist and silently drops messages that arrive in
+between. Sending right after connecting hung in about one run of ten. kaglet greets the kernel until something answers.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import importlib.resources
 import json
 import uuid
@@ -33,10 +34,20 @@ class Reply:
         return self.buffers[0] if self.buffers else b""
 
 
+def _source() -> tuple[str, str]:
+    source = importlib.resources.files(__package__).joinpath("remote.py").read_text("utf-8")
+    return source, f"{__version__}+{hashlib.sha256(source.encode()).hexdigest()[:8]}"
+
+
+def agent_version() -> str:
+    """Changes with the agent's code, so that an agent left by another kaglet is replaced."""
+    return _source()[1]
+
+
 def loader() -> str:
     """One expression that starts the agent without adding a name to the user's notebook."""
-    source = importlib.resources.files(__package__).joinpath("remote.py").read_text("utf-8")
-    source = source.replace("@VERSION@", __version__)
+    source, version = _source()
+    source = source.replace("@VERSION@", version)
     return (
         f"__import__('builtins').exec(compile({source!r}, '<kaglet>', 'exec'), "
         "{'__name__': '_kaglet_agent', '__builtins__': __import__('builtins')})"
@@ -225,7 +236,10 @@ async def run_cell(socket: KernelSocket, code: str, *, silent: bool) -> AsyncIte
     try:
         await socket.send(message)
         while not (replied and idle):
-            item = await inbox.get()
+            try:
+                item = await asyncio.wait_for(inbox.get(), 2 if replied else None)
+            except TimeoutError:
+                return  # a kernel that has only just started may lose its first "idle"
             if isinstance(item, Restored):
                 raise OutcomeUnknown("The connection dropped while the agent was working")
             if isinstance(item, Dead):

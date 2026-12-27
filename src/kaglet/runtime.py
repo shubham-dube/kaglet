@@ -5,13 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import __version__
-from .agent.link import AgentLink, ShellLink, loader, run_cell
+from .agent.link import AgentLink, ShellLink, agent_version, loader, run_cell
 from .errors import Busy, KagletError, KernelDied, NotConnected, RemoteError
 from .jupyter import framing
 from .jupyter.client import Dead, JupyterServer, KernelSocket, Restored, SessionEnded
@@ -68,7 +66,7 @@ class Runtime:
         except TimeoutError:
             return False
         self.info = info
-        return bool(info.get("version") == __version__)
+        return bool(info.get("version") == agent_version())
 
     async def _load(self, link: AgentLink, wait: float) -> None:
         await self.wait_idle(wait)
@@ -87,29 +85,22 @@ class Runtime:
         self._agent = shell
 
     async def wait_idle(self, wait: float) -> None:
-        until = time.monotonic() + wait
-        while True:
-            state = await self.server.kernel_state(self.route.kernel_id)
-            if state == "idle":
-                return
-            if state == "missing":
-                raise SessionEnded
-            # "starting" is what Jupyter says about a kernel nobody has talked to yet
-            if state == "starting" and await self._kernel_answers():
-                return
-            if time.monotonic() >= until:
-                raise Busy(
-                    f"The kernel is {state}, and kaglet has not been loaded into it yet.",
-                    hint="Add --wait 600 to wait for the cell to finish, or stop it with `kaglet interrupt`.",
-                )
-            await asyncio.sleep(1)
+        """Asks the kernel itself. Jupyter's own busy flag is wrong after any control message, ours included."""
+        state = await self.server.kernel_state(self.route.kernel_id)
+        if state == "missing":
+            raise SessionEnded
+        if not await self._kernel_answers(max(wait, 30 if state == "starting" else 2)):
+            raise Busy(
+                "The kernel is running a cell, and kaglet has not been loaded into it yet.",
+                hint="Add --wait 600 to wait for the cell to finish, or stop it with `kaglet interrupt`.",
+            )
 
-    async def _kernel_answers(self) -> bool:
+    async def _kernel_answers(self, timeout: float = 10) -> bool:
         message = framing.make("kernel_info_request", "shell", {}, self.socket.session)
         inbox = self.socket.open(message)
         try:
             await self.socket.send(message)
-            async with asyncio.timeout(10):
+            async with asyncio.timeout(timeout):
                 while True:
                     item = await inbox.get()
                     if isinstance(item, KagletError):
@@ -121,13 +112,22 @@ class Runtime:
         finally:
             self.socket.close(message)
 
+    async def busy(self) -> bool:
+        """Is a cell running?"""
+        if self._agent and self._agent.streaming:
+            return bool((await self._agent.call("ping")).data["busy"])
+        return not await self._kernel_answers(2)
+
     # ---------------------------------------------------------------- cells
 
     async def execute(
         self, code: str, on_output: OnOutput | None = None, on_input: OnInput | None = None
     ) -> CellResult:
         """Run a cell once. If the connection drops, find out how it ended instead of running it again."""
-        agent = await self.agent(wait=0) if self._agent is None and await self._is_idle() else self._agent
+        agent = self._agent
+        if agent is None:
+            with contextlib.suppress(Busy):  # then this cell waits its turn, as in any notebook
+                agent = await self.agent()
         content = {
             "code": code,
             "silent": False,
@@ -144,8 +144,11 @@ class Runtime:
             await self.socket.send(message)
             while not (replied and idle):
                 try:
-                    item = await asyncio.wait_for(inbox.get(), 3 if result.gap else None)
+                    item = await asyncio.wait_for(inbox.get(), 3 if result.gap or replied else None)
                 except TimeoutError:
+                    if replied:  # "idle" was lost; nothing comes after the reply but the last output
+                        result.gap = True
+                        break
                     ended = await self._cell_ended(agent, message["header"]["msg_id"])
                     if ended:
                         result.status = ended
@@ -176,9 +179,6 @@ class Runtime:
         finally:
             self.socket.close(message)
         return result
-
-    async def _is_idle(self) -> bool:
-        return await self.server.kernel_state(self.route.kernel_id) == "idle"
 
     @staticmethod
     async def _cell_ended(agent: AgentLink | None, id: str) -> str | None:
@@ -234,8 +234,8 @@ async def open_runtime(route: Route) -> AsyncIterator[Runtime]:
         await server.close()
 
 
-async def discover(base_url: str, run_id: str) -> Route:
-    """Check an address and find the notebook's kernel behind it."""
+async def discover(base_url: str, run_id: str, kernel_id: str | None = None) -> Route:
+    """Check an address and find the notebook's kernel behind it: the given one if it lives, else the last used."""
     server = JupyterServer(base_url)
     try:
         kernels = await server.kernels()
@@ -243,8 +243,10 @@ async def discover(base_url: str, run_id: str) -> Route:
         await server.close()
     if not kernels:
         raise NotConnected("The session is running but has no kernel yet.", hint="Run any cell in the notebook once.")
-    newest = max(kernels, key=lambda k: str(k.get("last_activity", "")))
-    return Route(base_url, run_id, str(newest["id"]))
+    if kernel_id not in [k.get("id") for k in kernels]:
+        kernel_id = str(max(kernels, key=lambda k: str(k.get("last_activity", "")))["id"])
+    assert kernel_id is not None
+    return Route(base_url, run_id, kernel_id)
 
 
 @contextlib.asynccontextmanager

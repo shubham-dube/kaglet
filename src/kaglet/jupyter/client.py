@@ -20,6 +20,8 @@ from .url import ORIGIN
 log = logging.getLogger(__name__)
 
 RECONNECT_FOR = 60.0
+GREET_EVERY = 0.4
+GREET_FOR = 20.0
 _GONE = {401, 403, 404, 410}
 
 
@@ -142,14 +144,39 @@ class KernelSocket:
             raise LinkLost(f"Kaggle refused the connection ({e.status})") from None
         except (aiohttp.ClientError, TimeoutError) as e:
             raise LinkLost(f"Could not connect: {redact(str(e)) or type(e).__name__}") from None
+
+    async def _greet(self) -> None:
+        """Say hello until something comes back.
+
+        Jupyter opens the WebSocket first and its channels a moment later, and silently drops what arrives in between.
+        Hello goes over control, which a busy kernel answers too.
+        """
+        until = time.monotonic() + GREET_FOR
+        while not self._up.is_set() and time.monotonic() < until:
+            hello = framing.encode(framing.make("kernel_info_request", "control", {}, self.session))
+            assert self._ws is not None and isinstance(hello, str)
+            try:
+                await self._ws.send_str(hello)
+            except (aiohttp.ClientError, ConnectionError, RuntimeError):
+                return  # dropped again; the reader sees it too
+            try:
+                await asyncio.wait_for(self._up.wait(), GREET_EVERY)
+            except TimeoutError:
+                pass
         self._up.set()
 
     async def _read(self) -> None:
         while True:
             assert self._ws is not None
-            async for frame in self._ws:
-                if frame.type in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
-                    self._deliver(framing.decode(frame.data))
+            greeting = asyncio.create_task(self._greet())
+            try:
+                async for frame in self._ws:
+                    if frame.type in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
+                        self._up.set()
+                        self._deliver(framing.decode(frame.data))
+            finally:
+                greeting.cancel()
+                await asyncio.gather(greeting, return_exceptions=True)
             self._up.clear()
             self.drops += 1
             log.info("Connection lost; reconnecting")
@@ -201,9 +228,12 @@ class KernelSocket:
         await self._up.wait()
         if self._failed:
             raise self._failed
-        assert self._ws is not None
+        ws = self._ws
+        assert ws is not None
         data = framing.encode(message)
         try:
-            await (self._ws.send_str(data) if isinstance(data, str) else self._ws.send_bytes(data))
+            await (ws.send_str(data) if isinstance(data, str) else ws.send_bytes(data))
         except (aiohttp.ClientError, ConnectionError, RuntimeError) as e:
+            if self._ws is ws:  # the reader has not noticed yet; make the next sender wait for the reconnect
+                self._up.clear()
             raise OutcomeUnknown("The connection dropped while sending") from e

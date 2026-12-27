@@ -117,7 +117,7 @@ class ShellCall(Call):
 
 def on_request(sock, ident, parent):
     call = Call(sock, ident, parent["header"])
-    LAST_SEEN[call.session] = time.time()
+    LAST_SEEN[call.session] = time.monotonic()
     try:
         content = parent["content"]
         dispatch(call, content, [bytes(b) for b in parent.get("buffers") or []])
@@ -204,6 +204,7 @@ def ping(call, buffers):
         "pid": os.getpid(),
         "python": sys.version.split()[0],
         "kaggle": "KAGGLE_KERNEL_RUN_TYPE" in os.environ,
+        "busy": bool(CELLS) and next(reversed(CELLS.values())) == "running",
         "received": sum(len(b) for b in buffers),
     }
 
@@ -221,6 +222,7 @@ def _msg_id():
 def _before_cell(*_):
     try:
         with STATE:
+            CELLS.pop(_msg_id(), None)
             CELLS[_msg_id()] = "running"
             while len(CELLS) > 200:
                 CELLS.popitem(last=False)
@@ -653,6 +655,14 @@ def mod_evict(call, buffers, root):
 WRAPPER = 'trap : TERM INT; "$@"; c=$?; echo $c > "$KAGLET_JOB/exit.tmp"; mv "$KAGLET_JOB/exit.tmp" "$KAGLET_JOB/exit"'
 
 
+# The kernel ignores Ctrl+C between cells, and children inherit that; bash cannot undo it, so Python does.
+LAUNCH = "import os,signal,sys;signal.signal(signal.SIGINT,signal.SIG_DFL);%sos.execvp(sys.argv[1],sys.argv[1:])"
+
+
+def launcher(setup=""):
+    return [sys.executable, "-S", "-c", LAUNCH % setup]
+
+
 def job_dir(id):
     if not id.replace("-", "").isalnum():
         raise OpError("bad_request", "Bad job id")
@@ -704,7 +714,7 @@ def job_start(call, buffers, id, command, cwd=None, env=None, name=None):
     argv = ["bash", "-c", command] if isinstance(command, str) else list(command)
     with open(os.path.join(folder, "log"), "ab") as log:
         process = subprocess.Popen(
-            ["bash", "-c", WRAPPER, "kaglet"] + argv,
+            launcher() + ["bash", "-c", WRAPPER, "kaglet"] + argv,
             cwd=cwd,
             env=child_env(dict(env or {}, KAGLET_JOB=folder)),
             stdin=subprocess.DEVNULL,
@@ -885,7 +895,7 @@ def stream_cancel(call, buffers, id):
     return {}
 
 
-CTTY = "import os,sys,fcntl,termios;os.setsid();fcntl.ioctl(0,termios.TIOCSCTTY,0);os.execvp(sys.argv[1],sys.argv[1:])"
+CTTY = "import fcntl,termios;os.setsid();fcntl.ioctl(0,termios.TIOCSCTTY,0);"
 
 
 @op("term.open")
@@ -898,7 +908,7 @@ def term_open(call, buffers, command=None, cwd=None, cols=80, rows=24, term="xte
     master, slave = pty.openpty()
     set_size(master, cols, rows)
     process = subprocess.Popen(
-        [sys.executable, "-S", "-c", CTTY] + (command or ["bash", "-i"]),
+        launcher(CTTY) + (command or ["bash", "-i"]),
         stdin=slave,
         stdout=slave,
         stderr=slave,
@@ -984,7 +994,7 @@ def tcp_open(call, buffers, port, host="127.0.0.1"):
 def reaper():
     while True:
         time.sleep(30)
-        now = time.time()
+        now = time.monotonic()
         for stream in list(STREAMS.values()):
             if now - LAST_SEEN.get(stream.call.session, 0) > STREAM_IDLE_LIMIT:
                 stream.close()
@@ -1058,7 +1068,13 @@ def install():
     spawn(reaper)
 
 
-if __name__ == "_kaglet_agent":
+def running(version):
+    """Two kaglet commands may start together; the second must not wipe the first one's terminals and ports."""
+    old = sys.modules.get("_kaglet_agent")
+    return old is not None and old.VERSION == version
+
+
+if __name__ == "_kaglet_agent" and not running(VERSION):
     install()
     sys.modules["_kaglet_agent"] = type(sys)("_kaglet_agent")
     sys.modules["_kaglet_agent"].__dict__.update(globals())
