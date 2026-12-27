@@ -186,19 +186,6 @@ class KaggleApi:
         if reply.get("errorMessage"):
             raise RemoteError(f"Kaggle did not stop the session: {redact(str(reply['errorMessage']))}")
 
-    async def start_session(self, notebook: str, accelerator: str | None, internet: bool) -> dict[str, Any]:
-        """In the public SDK, but in no official tool, and unproven by us (docs/research/evidence.md)."""
-        return await self.call(
-            "CreateKernelSession",
-            {
-                "slug": notebook,
-                "language": "python",
-                "kernelType": "notebook",
-                "machineShape": accelerator,
-                "enableInternet": internet,
-            },
-        )
-
     async def notebook(self, notebook: str) -> dict[str, Any]:
         owner, name = notebook.split("/")
         return await self.call("GetKernel", {"userName": owner, "kernelSlug": name}, reads=True)
@@ -217,7 +204,9 @@ class KaggleApi:
         """A new version. Saving replaces the notebook's list of inputs, so the present ones are sent along."""
         keep: dict[str, Any] = {"isPrivate": True}
         if not new:
-            present = (await self.notebook(notebook)).get("metadata") or {}
+            present = (await self.notebook(notebook)).get("metadata")
+            if not present:  # guessing here could make a private notebook public, or drop its inputs
+                raise RemoteError("Kaggle did not say how the notebook is set up now, so it was not saved.")
             names = ("datasetDataSources", "kernelDataSources", "competitionDataSources", "modelDataSources")
             keep = {k: present.get(k) for k in (*names, "categoryIds", "isPrivate")}
             keep["isPrivate"] = present.get("isPrivate", False)

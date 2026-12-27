@@ -1,6 +1,7 @@
 # A stand-in for a Kaggle runtime: same Python and jupyter_server pins as Kaggle/docker-python.
 FROM python:3.13-slim
 ARG IPYKERNEL=ipykernel
+RUN apt-get -qq update && apt-get -qq install -y --no-install-recommends openssh-server >/dev/null && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir -q "jupyter_server==2.12.5" "${IPYKERNEL}" numpy \
  && mkdir -p /kaggle/working /kaggle/input
 WORKDIR /kaggle/working

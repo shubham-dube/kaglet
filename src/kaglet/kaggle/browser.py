@@ -63,7 +63,7 @@ class Browser:
         self.pages: dict[str, str] = {}  # debugger session -> page address
         self.closed = asyncio.Event()
         self._ids = itertools.count(1)
-        self._waiting: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._waiting: dict[int, tuple[str | None, asyncio.Future[dict[str, Any]]]] = {}
         self._http: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._reader: asyncio.Task[None] | None = None
@@ -128,7 +128,8 @@ class Browser:
     async def _send(self, method: str, params: dict[str, Any] | None = None, session: str | None = None) -> Any:
         assert self._ws is not None
         id = next(self._ids)
-        future = self._waiting[id] = asyncio.get_running_loop().create_future()
+        future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._waiting[id] = session, future
         message: dict[str, Any] = {"id": id, "method": method, "params": params or {}}
         if session:
             message["sessionId"] = session
@@ -161,8 +162,8 @@ class Browser:
             message = frame.json()
             if "id" in message:
                 waiting = self._waiting.get(message["id"])
-                if waiting and not waiting.done():
-                    waiting.set_result(message)
+                if waiting and not waiting[1].done():
+                    waiting[1].set_result(message)
                 continue
             method, params = message.get("method"), message.get("params", {})
             if method == "Target.attachedToTarget":
@@ -173,6 +174,7 @@ class Browser:
                 self._tasks.add(task)
                 task.add_done_callback(self._tasks.discard)
             elif method == "Target.detachedFromTarget":
+                self._hang_up(params["sessionId"])
                 if self.pages.pop(params["sessionId"], None) is not None and not self.pages:
                     self.closed.set()
             elif method == "Network.webSocketCreated":
@@ -182,6 +184,13 @@ class Browser:
                 if params.get("type") == "Document" and message.get("sessionId") in self.pages:
                     self.pages[message["sessionId"]] = params["documentURL"]
         self.closed.set()
+        self._hang_up(None)
+
+    def _hang_up(self, session: str | None) -> None:
+        """A closed page never answers: tell whoever is waiting for it (None: for anything)."""
+        for asked, future in self._waiting.values():
+            if session in (None, asked) and not future.done():
+                future.set_exception(ConnectionError("The page was closed"))
 
     def _look(self, url: str) -> None:
         if "/proxy/" not in url or self.address.done():
@@ -194,6 +203,8 @@ class Browser:
 
     async def _page(self) -> str:
         for _ in range(100):
+            if self.closed.is_set():
+                raise ConnectionError("The window was closed")
             if self.pages:
                 return next(iter(self.pages))
             await asyncio.sleep(0.1)
@@ -203,7 +214,12 @@ class Browser:
         await self._send("Page.navigate", {"url": url}, await self._page())
 
     async def evaluate(self, script: str) -> Any:
-        reply = await self._send("Runtime.evaluate", {"expression": script, "returnByValue": True}, await self._page())
+        """None if the page is closing or too busy to say."""
+        params = {"expression": script, "returnByValue": True}
+        try:
+            reply = await self._send("Runtime.evaluate", params, await self._page())
+        except (TimeoutError, ConnectionError):
+            return None
         return reply.get("result", {}).get("value")
 
     async def location(self) -> str:
@@ -248,10 +264,7 @@ async def open_session(
                 return browser.address.result(), _slug(await browser.location()) or notebook
             if browser.closed.is_set():
                 raise NotConnected("The window was closed before the session started.")
-            try:
-                place = await browser.location()
-            except (TimeoutError, ConnectionError):
-                continue
+            place = await browser.location()
             if "/account/" in place:
                 if not told_sign_in:
                     say("Please sign in to Kaggle in that window. kaglet continues by itself.")

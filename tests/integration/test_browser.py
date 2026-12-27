@@ -1,0 +1,111 @@
+"""A real, invisible Chrome or Edge, a pretend Kaggle website, and a real kernel behind it."""
+
+import asyncio
+import functools
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from click.testing import CliRunner
+
+from kaglet.cli.main import cli
+from kaglet.errors import NotConnected
+from kaglet.kaggle import browser
+
+pytestmark = pytest.mark.skipif(browser.find_browser() is None, reason="Chrome or Edge is not installed")
+HEADLESS = (
+    "--headless=new",
+    "--disable-gpu",
+    "--no-sandbox",
+    "--disable-extensions",
+    "--disable-background-networking",
+)
+OWN_KERNEL = True
+
+EDITOR = """<button disabled>Start session</button><button>Delete</button>
+<button aria-label="Start session" onclick="go()">x</button><script>
+function go() {
+  const f = document.createElement('iframe'); f.src = '/frame'; document.body.append(f);
+}</script>"""
+FRAME = """<script>
+const w = new Worker(URL.createObjectURL(new Blob([`new WebSocket(%s)`])));
+</script>"""
+
+
+@pytest.fixture
+def site(kernel, monkeypatch):
+    signed_in = threading.Event()
+    socket = f"{kernel[0]}/api/kernels/{kernel[1]}/channels?session_id=page".replace("http", "ws")
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.partition("?")[0]
+            if path == "/signed":
+                signed_in.set()
+            if path.startswith("/code/") and not signed_in.is_set():
+                return self.answer("", "/account/login?returnUrl=" + self.path)
+            if path == "/code/new":
+                return self.answer("", "/code/me/fresh-one/edit")
+            body = {"/account/login": "<script>setTimeout(() => location = '/signed', 1500)</script>"}
+            body["/frame"] = FRAME % json.dumps(socket)
+            body["/signed"] = "<script>location = '/code/me/nb/edit'</script>"
+            self.answer(body.get(path, EDITOR if path.endswith("/edit") else ""))
+
+        def answer(self, body, to=None):
+            self.send_response(302 if to else 200)
+            if to:
+                self.send_header("Location", to)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(browser, "SITE", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(browser, "open_session", functools.partial(browser.open_session, extra_args=HEADLESS))
+    yield signed_in
+    server.shutdown()
+
+
+def test_up_from_signed_out_to_a_working_kernel(site, tmp_path):
+    """Sign in, press Start session, find the address in a worker inside a frame, connect, run."""
+
+    def kaglet(*args):
+        done = CliRunner().invoke(cli, ["--json", "-C", str(tmp_path), *args], standalone_mode=False)
+        return done, json.loads(done.stdout)
+
+    done, reply = kaglet("up", "me/nb")
+    assert reply["ok"] and reply["ready"], done.output
+    assert "test-token" not in done.output
+    assert 'notebook = "me/nb"' in (tmp_path / "kaglet.toml").read_text()
+    assert kaglet("exec", "40 + 2")[1]["outputs"][0]["data"]["text/plain"] == "42"
+
+
+async def test_new_notebook_gets_a_name(site):
+    site.set()
+    address, name = await browser.open_session(None, lambda _: None, timeout=25)
+    assert "/k/1/" in address and name == "me/fresh-one"
+
+
+async def test_closing_the_window_is_noticed(site, monkeypatch):
+    site.set()
+    real = browser.Browser.go
+
+    async def go(self, url):
+        await real(self, "about:blank")
+        page = await self._page()
+
+        async def close():
+            await asyncio.sleep(1.5)
+            await self._send("Page.close", {}, page)
+
+        self._tasks.add(asyncio.create_task(close()))
+
+    monkeypatch.setattr(browser.Browser, "go", go)
+    with pytest.raises(NotConnected, match="closed"):
+        await browser.open_session("me/nb", lambda _: None, timeout=20)

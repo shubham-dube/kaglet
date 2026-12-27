@@ -83,6 +83,18 @@ def feed(read: Callable[[], bytes]) -> asyncio.Queue[bytes]:
     return out
 
 
+async def take(queue: asyncio.Queue[bytes], most: int = 2**18) -> bytes:
+    """Everything that has piled up, so that many small pieces do not each cost a round trip. b"" is the end."""
+    data = await queue.get()
+    while data and len(data) < most and not queue.empty():
+        more = queue.get_nowait()
+        if not more:
+            queue.put_nowait(more)  # the end is for the next call
+            break
+        data += more
+    return data
+
+
 async def shell(agent: AgentLink, cwd: str, command: list[str] | None = None) -> int:
     size = shutil.get_terminal_size()
     term = os.environ.get("TERM") or "xterm-256color"
@@ -91,9 +103,7 @@ async def shell(agent: AgentLink, cwd: str, command: list[str] | None = None) ->
 
         async def keys() -> None:
             queue = feed(read_keys)
-            while data := await queue.get():
-                while not queue.empty():
-                    data += queue.get_nowait()
+            while data := await take(queue):
                 with contextlib.suppress(KagletError):
                     await stream.write(data)
 

@@ -91,8 +91,8 @@ async def ssh_(app: App, install: bool, args: tuple[str, ...]) -> int:
         if not agent.streaming:
             agent.stream("tcp.open")
         await agent.call("fs.mkdir", path=app.config.remote_dir)
-        app.out.say("Preparing the SSH server on the runtime…")
-        await ssh.start_server(agent)
+        app.out.say("Preparing the SSH server on the runtime (about a minute the first time)…")
+        await ssh.start_server(agent, app.config)
     name = ssh.host_name(app.config)
     app.out.data = {"host": name, "config": str(path)}
     if install:
@@ -124,7 +124,7 @@ async def ssh_proxy(app: App) -> None:
             while data:
                 data = data[os.write(1, data) :]
 
-        await ports.pump(agent.stream("tcp.open", port=ssh.PORT), incoming.get, write)
+        await ports.pump(agent.stream("tcp.open", port=ssh.PORT), lambda: console.take(incoming), write)
 
 
 COMMANDS = [shell, forward, jupyter, ssh_, ssh_proxy]

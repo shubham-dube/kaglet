@@ -12,8 +12,9 @@ job types "$P" -m mypy
 job unit "$P" -m pytest tests/unit
 for v in latest old; do
   job "$v-kernel" "$P" -m pytest tests/integration/test_kernel.py -k "$v" -n 2
-  for f in files_and_jobs streams sync cli; do job "$v-$f" "$P" -m pytest "tests/integration/test_$f.py" -k "$v"; done
+  for f in files_and_jobs streams sync cli ssh; do job "$v-$f" "$P" -m pytest "tests/integration/test_$f.py" -k "$v"; done
 done
+job browser "$P" -m pytest tests/integration/test_browser.py -k latest --timeout 60
 wait
 bad=0
 for e in "$T"/*.exit; do
