@@ -108,8 +108,12 @@ async def test_closing_the_window_is_noticed(site, monkeypatch):
         self._tasks.add(asyncio.create_task(close()))
 
     monkeypatch.setattr(browser.Browser, "go", go)
+    started = []
+    popen = browser.subprocess.Popen
+    monkeypatch.setattr(browser.subprocess, "Popen", lambda *a, **k: started.append(popen(*a, **k)) or started[-1])
     with pytest.raises(NotConnected, match="closed"):
         await browser.open_session("me/nb", lambda _: None, timeout=20)
+    assert started[0].poll() is not None  # no invisible browser is left behind
 
 
 def test_work_commands_open_and_reopen_the_folders_session(site, kernel, tmp_path):

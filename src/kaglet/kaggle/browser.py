@@ -65,6 +65,7 @@ class Browser:
         self._ids = itertools.count(1)
         self._waiting: dict[int, tuple[str | None, asyncio.Future[dict[str, Any]]]] = {}
         self._http: aiohttp.ClientSession | None = None
+        self._process: subprocess.Popen[bytes] | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._reader: asyncio.Task[None] | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -97,6 +98,7 @@ class Browser:
             creationflags=flags,
             start_new_session=sys.platform != "win32",
         )
+        self._process = process
         until = time.monotonic() + 30
         while True:
             lines = port_file.read_text().split("\n") if port_file.exists() else []
@@ -113,11 +115,15 @@ class Browser:
         return self
 
     async def __aexit__(self, *_: type[BaseException] | BaseException | TracebackType | None) -> None:
-        if not self.closed.is_set():
+        try:  # also when the last window was closed: the program may still be running without one
+            await asyncio.wait_for(self._send("Browser.close"), 5)
+        except (KagletError, TimeoutError, ConnectionError):
+            pass
+        if self._process:
             try:
-                await asyncio.wait_for(self._send("Browser.close"), 5)
-            except (KagletError, TimeoutError, ConnectionError):
-                pass
+                await asyncio.to_thread(self._process.wait, 5)
+            except subprocess.TimeoutExpired:
+                self._process.terminate()
         for task in (*self._tasks, *([self._reader] if self._reader else [])):
             task.cancel()
         if self._ws:
@@ -257,7 +263,7 @@ async def open_session(
     async with Browser(start, extra_args=extra_args) as browser:
         say("Opening the notebook in the kaglet browser window…")
         until, told_sign_in, told_start, pressed = time.monotonic() + timeout, False, False, 0.0
-        opened = time.monotonic()
+        opened, presses = time.monotonic(), 0
         while time.monotonic() < until:
             done, _ = await asyncio.wait([browser.address], timeout=1)
             if done:
@@ -273,9 +279,15 @@ async def open_session(
             elif place.partition("?")[0].endswith("/edit"):
                 now = time.monotonic()
                 if now - opened > 5 and now - pressed > 30 and await browser.evaluate(_START):
-                    pressed = now
-                    say("Starting the session…")
-                elif now - opened > 25 and not told_start:
+                    pressed, presses = now, presses + 1
+                    if presses == 1:
+                        say("Starting the session…")
+                    elif presses == 3:
+                        say(
+                            "Kaggle has not started it yet. Look at that window: it may say why. Common reasons: no "
+                            "internet, no GPU hours left, or too many sessions (`kaglet sessions`)."
+                        )
+                elif now - opened > 25 and not told_start and not presses:
                     say("If the session is off, press Run → Start Session in that window.")
                     told_start = True
     raise NotConnected("No session started in time.", hint="Start it on the website, then use `kaglet connect`.")
