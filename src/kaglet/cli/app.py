@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+import posixpath
 import sys
 from collections.abc import AsyncIterator, Callable, Coroutine
 from pathlib import Path
@@ -34,6 +35,10 @@ class App:
     @functools.cached_property
     def store(self) -> Store:
         return Store(self.config.root)
+
+    def there(self, path: str) -> str:
+        """A path on the runtime as a person gives it: inside the project, unless it starts with /."""
+        return path if path.startswith("/") else posixpath.normpath(f"{self.config.remote_dir}/{path}")
 
     @contextlib.asynccontextmanager
     async def runtime(self, *, start: bool = False) -> AsyncIterator[Runtime]:

@@ -21,9 +21,14 @@ from .pulling import tell_pulled
 @click.option("-r", "--recursive", is_flag=True)
 @command
 async def ls(app: App, path: str, recursive: bool) -> None:
-    """List files. Paths start at /kaggle/working; /kaggle/input works too."""
+    """List files. Paths are inside your project on the runtime; /kaggle/input and other full paths work too."""
     async with app.agent() as agent:
-        found = (await agent.call("fs.list", path=path, recursive=recursive, timeout=120)).data
+        try:
+            found = (await agent.call("fs.list", path=app.there(path), recursive=recursive, timeout=120)).data
+        except NotFound:
+            if path != ".":
+                raise
+            raise NotFound("Your project is not on the runtime yet.", hint="Send it with `kaglet sync`.") from None
     app.out.data = found
     rows = []
     for e in found["entries"]:
@@ -42,7 +47,7 @@ async def ls(app: App, path: str, recursive: bool) -> None:
 async def cat(app: App, path: str) -> None:
     """Print a file."""
     async with app.agent() as agent:
-        async for piece in files.read(agent, path):
+        async for piece in files.read(agent, app.there(path)):
             app.out.raw(piece)
 
 
@@ -57,8 +62,8 @@ async def get(app: App, paths: tuple[str, ...], output: Path, force: bool) -> No
     Any size. Run it again after a break and it continues.
     """
     async with app.agent() as agent:
-        found = await files.find(agent, paths)
-        targets = [(remote, files.local_path(output, name)) for remote, name, _ in found]
+        found = await files.find(agent, tuple(app.there(p) for p in paths))
+        targets = [(remote, files.local_path(output, name.removeprefix(f"{output}/"))) for remote, name, _ in found]
         if len({str(t).casefold() for _, t in targets}) != len(targets):
             raise UsageError("Two of these would be saved under the same name; get them separately.")
         saved, same = [], 0
@@ -81,6 +86,8 @@ async def get(app: App, paths: tuple[str, ...], output: Path, force: bool) -> No
 @command
 async def put(app: App, sources: tuple[Path, ...], target: str, force: bool) -> None:
     """Upload files or folders of any size: kaglet put weights.pt models/"""
+    slash = "/" if target.endswith(("/", ".")) else ""
+    target = app.there(target) + slash
     async with app.agent(start=True) as agent:
         try:
             folder = (await agent.call("fs.stat", path=target)).data["type"] == "dir"
@@ -120,7 +127,7 @@ async def put(app: App, sources: tuple[Path, ...], target: str, force: bool) -> 
 async def rm(app: App, paths: tuple[str, ...], recursive: bool) -> None:
     """Delete files on the runtime."""
     async with app.agent() as agent:
-        gone = [(await agent.call("fs.remove", path=p, recursive=recursive)).data["path"] for p in paths]
+        gone = [(await agent.call("fs.remove", path=app.there(p), recursive=recursive)).data["path"] for p in paths]
     app.out.data["removed"] = gone
     app.out.done("\n".join(f"Removed {p}" for p in gone))
 

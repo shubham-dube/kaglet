@@ -38,12 +38,25 @@ def test_daily_loop(cli):
     assert cli("exec", "z = 5; z", check=0)["outputs"][0]["data"]["text/plain"] == "5"
     assert [v["name"] for v in cli("vars")["vars"]] == ["z"]
     assert cli("exec", "1/0", check=1)["status"] == "error"
-    folder = f"cli-{cli.root.name[4:]}"
     out = cli.root / "back"
-    assert len(cli("get", f"{folder}/*.py", "-o", str(out), check=0)["saved"]) == 2
+    assert len(cli("get", "*.py", "-o", str(out), check=0)["saved"]) == 2
     assert (out / "train.py").read_bytes() == (cli.root / "train.py").read_bytes()
     assert cli("sh", "echo hi; exit 4", check=4)["output"] == "hi\n"
     assert cli("get", "nothing.txt", check=5)["error"]["code"] == "not_found"
+
+
+def test_relative_paths_are_inside_the_project(cli):
+    assert cli("ls", check=5)["error"]["code"] == "not_found"  # not sent yet
+    (cli.root / "w.bin").write_bytes(b"12345")
+    cli("put", str(cli.root / "w.bin"), "outputs/", check=0)
+    assert cli("sh", "cat outputs/w.bin", check=0)["output"] == "12345"
+    assert cli("cat", "outputs/w.bin", check=0)["output"] == "12345"
+    assert cli("ls", check=0)["root"].endswith(cli.root.name)
+    saved = cli("get", "outputs", "-o", str(cli.root / "x"), check=0)["saved"]
+    assert saved == [str(cli.root / "x/outputs/w.bin")]
+    cli("rm", "outputs/w.bin", check=0)
+    assert cli("ls", "outputs")["entries"] == []
+    assert cli("ls", "/kaggle/input", check=0)["root"] == "/kaggle/input"
 
 
 def test_detached_job(cli):
