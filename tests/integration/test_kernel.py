@@ -135,6 +135,20 @@ async def test_busy_is_reported_correctly(runtime, agent):
     assert not await runtime.busy()
 
 
+async def test_a_slow_line_is_not_a_missing_agent_or_a_busy_kernel(runtime, wire):
+    """Seen on Kaggle while an upload filled the line: replies took longer than any fixed limit."""
+    wire.delay = 2.5
+    async with asyncio.timeout(25):
+        await runtime.agent()  # not loaded yet, idle: loads
+    epoch = runtime.info["epoch"]
+    cell = asyncio.create_task(runtime.execute("import time; time.sleep(6)"))
+    await asyncio.sleep(3)
+    runtime.forget_agent()
+    await runtime.agent()  # a cell is running: found, not "busy"
+    assert runtime.info["epoch"] == epoch
+    assert (await cell).ok
+
+
 async def test_without_control_messages_the_shell_is_used(runtime, monkeypatch):
     """A server that drops our control messages: slower, but it works."""
     real = runtime.socket.send
@@ -144,7 +158,7 @@ async def test_without_control_messages_the_shell_is_used(runtime, monkeypatch):
             await real(message)
 
     monkeypatch.setattr(runtime.socket, "send", send)
-    monkeypatch.setattr("kaglet.runtime.PROBE_TIMEOUT", 0.5)
+    monkeypatch.setattr("kaglet.runtime.SLOW_LINE", 1.0)
     agent = await runtime.agent(20)
     assert not agent.streaming
     assert (await agent.call("stats")).data["cpus"] > 0

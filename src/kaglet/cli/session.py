@@ -19,7 +19,7 @@ from ..kaggle.api import KaggleApi, find_credentials
 from ..runtime import Runtime, discover, open_runtime
 from ..state import Route, write_atomic
 from .app import App, command
-from .output import size
+from .output import one_line, size
 
 
 @click.command()
@@ -200,7 +200,7 @@ async def status(app: App) -> None:
         out.data["jobs"] = jobs
         out.done(f"{len(jobs)} job(s) running")
         for job in jobs:
-            out.done(f"  {job['id']}  {job['name']}")
+            out.done(f"  {job['id']}  {one_line(job['name'])}")
 
 
 @click.command()

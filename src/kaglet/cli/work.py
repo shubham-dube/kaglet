@@ -22,7 +22,7 @@ from ..features import jobs, notebook
 from ..features.sync import Ignore, SyncResult, sync
 from ..runtime import Runtime
 from .app import App, command, plain
-from .output import size
+from .output import one_line, size
 
 
 async def do_sync(app: App, agent: AgentLink, *, force: bool = False, dry_run: bool = False) -> SyncResult:
@@ -178,7 +178,10 @@ async def run(app: App, detach: bool, no_sync: bool, force: bool, script: str, a
 @click.argument("command_line", nargs=-1, required=True, type=click.UNPROCESSED)
 @command
 async def sh(app: App, detach: bool, command_line: tuple[str, ...]) -> int:
-    """Run a shell command on Kaggle: kaglet sh nvidia-smi · kaglet sh "ls | wc -l" """
+    """Run a shell command on Kaggle: kaglet sh nvidia-smi · kaglet sh 'ls | wc -l'
+
+    Use single quotes around anything with $ in it. In double quotes your own terminal fills it in first.
+    """
     text = command_line[0] if len(command_line) == 1 else shlex.join(command_line)
     async with app.agent() as agent:
         there = (await agent.call("fs.mkdir", path=app.config.remote_dir)).data["path"]
@@ -208,7 +211,13 @@ async def job_ls(app: App) -> None:
     for j in found:
         state = f"exit {j['exit']}" if j["state"] == "done" else j["state"]
         rows.append(
-            [j["id"], state, time.strftime("%H:%M", time.localtime(j["started"])), size(j["log_size"]), j["name"]]
+            [
+                j["id"],
+                state,
+                time.strftime("%H:%M", time.localtime(j["started"])),
+                size(j["log_size"]),
+                one_line(j["name"]),
+            ]
         )
     app.out.table(rows, "id", "state", "started", "log", "command")
 

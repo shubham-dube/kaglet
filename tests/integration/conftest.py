@@ -24,7 +24,7 @@ class Wire:
     """A TCP proxy that can cut every connection, like bad Wi-Fi."""
 
     def __init__(self, port: int):
-        self.target, self.writers, self.refuse = port, set(), False
+        self.target, self.writers, self.refuse, self.delay = port, set(), False, 0
 
     async def start(self):
         self.server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
@@ -41,6 +41,8 @@ class Wire:
         async def copy(source, sink):
             try:
                 while data := await source.read(65536):
+                    if self.delay and sink is up_writer:
+                        await asyncio.sleep(self.delay)
                     sink.write(data)
                     await sink.drain()
             except (ConnectionError, asyncio.CancelledError):

@@ -17,7 +17,8 @@ from .state import Route, Store
 
 log = logging.getLogger(__name__)
 
-PROBE_TIMEOUT = 5.0
+SLOW_LINE = 15.0  # the longest a reply may take before we call the line dead
+ANSWERS_TOGETHER = 1.0  # two replies to questions sent together arrive within this
 
 
 @dataclass
@@ -43,6 +44,7 @@ class Runtime:
         self.route = route
         self.info: dict[str, Any] = {}
         self._agent: AgentLink | None = None
+        self._control = True  # do control messages get through?
 
     # ---------------------------------------------------------------- the agent
 
@@ -60,11 +62,33 @@ class Runtime:
     def forget_agent(self) -> None:
         self._agent = None
 
-    async def _probe(self, link: AgentLink, timeout: float = 1.5) -> bool:
+    async def _probe(self, link: AgentLink, timeout: float | None = None) -> bool:
+        """Is the agent there? A slow line must not look like a missing agent, so the time alone never decides:
+        the kernel is asked something every kernel answers right after, and silence counts once that is back."""
+        timeout = timeout or SLOW_LINE
+        ping = asyncio.create_task(link.call("ping", timeout=timeout))
+        tasks: list[asyncio.Task[Any]] = [ping]
         try:
-            info = (await link.call("ping", timeout=timeout)).data
+            if link.streaming:
+                if not self._control:
+                    return False
+                known = asyncio.create_task(self._kernel_answers(timeout, "control"))
+                tasks.append(known)
+                await asyncio.wait([ping, known], return_when=asyncio.FIRST_COMPLETED)
+                if not ping.done():
+                    await asyncio.wait([ping], timeout=ANSWERS_TOGETHER)
+                if not ping.done():
+                    self._control = known.done() and not known.exception() and known.result()
+                    return False
+            info = (await ping).data
         except TimeoutError:
+            if link.streaming:
+                self._control = False
             return False
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         self.info = info
         return bool(info.get("version") == agent_version())
 
@@ -75,7 +99,7 @@ class Runtime:
                 content = message["content"]
                 if message["header"]["msg_type"] == "execute_reply" and content.get("status") != "ok":
                     raise RemoteError(f"The agent could not start: {content.get('ename')}: {content.get('evalue')}")
-        if await self._probe(link, PROBE_TIMEOUT):
+        if await self._probe(link):
             self._agent = link
             return
         shell = ShellLink(self.socket)
@@ -89,14 +113,25 @@ class Runtime:
         state = await self.server.kernel_state(self.route.kernel_id)
         if state == "missing":
             raise SessionEnded
-        if not await self._kernel_answers(max(wait, 30 if state == "starting" else 2)):
+        patience = max(wait, 30 if state == "starting" else 2)
+        idle = asyncio.create_task(self._kernel_answers(SLOW_LINE + patience))
+        try:
+            if self._control:  # a busy kernel answers here, so waiting starts when the line has shown it works
+                await self._kernel_answers(SLOW_LINE, "control")
+            await asyncio.wait([idle], timeout=patience)
+            answered = idle.done() and idle.result()
+        finally:
+            idle.cancel()
+            await asyncio.gather(idle, return_exceptions=True)
+        if not answered:
             raise Busy(
                 "The kernel is running a cell, and kaglet has not been loaded into it yet.",
                 hint="Add --wait 600 to wait for the cell to finish, or stop it with `kaglet interrupt`.",
             )
 
-    async def _kernel_answers(self, timeout: float = 10) -> bool:
-        message = framing.make("kernel_info_request", "shell", {}, self.socket.session)
+    async def _kernel_answers(self, timeout: float = 10, channel: str = "shell") -> bool:
+        """On shell, only when no cell is running; on control, always."""
+        message = framing.make("kernel_info_request", channel, {}, self.socket.session)
         inbox = self.socket.open(message)
         try:
             await self.socket.send(message)
