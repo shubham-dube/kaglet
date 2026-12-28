@@ -20,6 +20,8 @@ December 2026. **Live** = seen by us on Kaggle.
 | Killing the client during a job loses nothing                                             | Live     | 12 of 12 lines                            |
 | Sync, conflict refusal, `run`, `notebook`, `forward`, `jupyter`, terminal with Ctrl+C     | Live     | Same session                              |
 | `ssh`: the server can be installed, and Windows' own client connects                      | Live     | Same session, internet on                 |
+| `interrupt` stops a cell and keeps variables; `restart` during a cell clears them (7 s)    | Live     | Same session                              |
+| A job survives a kernel restart and a real internet outage                                | Live     | 40 of 40 lines                            |
 | `input add` attaches a dataset and a competition to a running session                     | Live     | uciml/iris, titanic                       |
 | The public API has `CreateKernelSession` ("interactive session"), `CancelKernelSession`   | Source   | `kagglesdk` 0.1.40; not in the official CLI. kaglet uses only Cancel |
 | Closing the browser window leaves the session running                                     | Unproven | live check step 7                         |
@@ -30,7 +32,7 @@ December 2026. **Live** = seen by us on Kaggle.
 
 **What passes on the testbed, with both ipykernels** (`tests/run.sh`): cells, sync, files, jobs and terminals through
 cut connections; ports; `ssh` with Windows' own client; `up` with a real Chrome against a pretend Kaggle website.
-**Not confirmed on Kaggle yet:** `restart` and `interrupt`; `down`, `quota`, `save`, `logs` and `output`,
+**Not confirmed on Kaggle yet:** `down`, `quota`, `save`, `logs` and `output`,
 which need an API token; and `shell` or `repl` typed by hand in a Windows console.
 
 **A trap we found on the testbed:** ipykernel announces "busy" and "idle" for control messages too, and
