@@ -8,7 +8,7 @@ T=$(mktemp -d)
 job() { local name=$1; shift; { "$@" >"$T/$name" 2>&1; echo $? >"$T/$name.exit"; } & }
 job lint "$P" -m ruff check
 job format "$P" -m ruff format --check
-job types "$P" -m mypy
+for system in win32 linux darwin; do job "types-$system" "$P" -m mypy --platform $system --cache-dir ".mypy_cache/$system"; done
 job unit "$P" -m pytest tests/unit
 for v in latest old; do
   job "$v-kernel" "$P" -m pytest tests/integration/test_kernel.py -k "$v" -n 2

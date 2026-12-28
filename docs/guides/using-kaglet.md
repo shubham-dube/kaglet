@@ -17,14 +17,14 @@ the unusual cases.
 
 ## Set up once
 
-You need Windows, macOS or Linux, Chrome or Edge, and [uv](https://docs.astral.sh/uv/) (or pipx).
+Follow [Install](../../README.md#install) in the README: three short steps. In brief:
 
 ```console
-$ uv tool install D:\Projects\Apps\kaglet     # the folder with kaglet's code
+$ uv tool install git+https://github.com/shubham-dube/kaglet
 $ kaglet login                                # sign in to Kaggle in the window that opens
 ```
 
-To update later: close running kaglet commands, then the same line with `--reinstall`.
+To update later, close running kaglet commands, then `uv tool upgrade kaglet`.
 
 Your Kaggle account must be phone-verified before notebooks may use the internet or a GPU; that is Kaggle's rule.
 

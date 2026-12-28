@@ -11,6 +11,7 @@ import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO, cast
 
 from pathspec import GitIgnoreSpec
 
@@ -197,7 +198,7 @@ async def sync(
             result.bytes = temp.tell()
             temp.seek(0)
             bundle = f"/tmp/kaglet/sync-{uuid.uuid4().hex}.tar"  # noqa: S108  a path on the runtime
-            await upload(agent, temp, bundle, progress)  # type: ignore[arg-type]
+            await upload(agent, cast(BinaryIO, temp), bundle, progress)
     try:
         # Sent even when nothing changed: it also puts the project on Python's import path.
         done = (await agent.call("sync.apply", root=root, files=hashes, bundle=bundle, force=force, timeout=600)).data

@@ -204,8 +204,9 @@ async def doctor(app: App) -> int:
     rows: list[list[str]] = []
     checks: list[dict[str, object]] = []
 
-    def note(name: str, ok: bool, text: str) -> None:
-        rows.append(["ok" if ok else "NO", name, text])
+    def note(name: str, ok: bool | None, text: str) -> None:
+        """ok=None: not there, and that is fine."""
+        rows.append(["--" if ok is None else "ok" if ok else "NO", name, text])
         checks.append({"name": name, "ok": ok, "detail": text})
 
     note("kaglet", True, f"{__version__}, Python {sys.version.split()[0]}")
@@ -220,7 +221,10 @@ async def doctor(app: App) -> int:
         async with KaggleApi() as api:
             note("Kaggle API", True, f"signed in as {await api.username()}")
     except KagletError as e:
-        note("Kaggle API", False, f"{e} {e.hint or ''}")
+        if find_credentials() is None:
+            note("Kaggle API", None, f"No token. Only quota, save, logs, output and down need one. {e.hint or ''}")
+        else:
+            note("Kaggle API", False, f"{e} {e.hint or ''}")
     try:
         async with app.runtime() as runtime:
             agent = await runtime.agent(app.wait)
@@ -239,11 +243,13 @@ async def doctor(app: App) -> int:
             begin = loop.time()
             got = (await agent.call("ping", [block])).data["received"]
             note("binary data", got == len(block), f"{size(len(block) / (loop.time() - begin))}/s up, one piece")
+    except NotConnected:
+        note("session", None, "None is running for this folder. `kaglet up` opens one.")
     except KagletError as e:
         note("session", False, f"{e} {e.hint or ''}")
     app.out.data = {"checks": checks}
     app.out.table(rows, "", "check", "")
-    return 0 if all(c["ok"] for c in checks) else 1
+    return 0 if all(c["ok"] is not False for c in checks) else 1
 
 
 async def restart_kernel(runtime: Runtime) -> None:

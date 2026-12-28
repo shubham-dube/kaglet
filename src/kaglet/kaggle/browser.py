@@ -43,6 +43,7 @@ _START = """(() => {
 def find_browser() -> str | None:
     if chosen := os.environ.get("KAGLET_BROWSER"):
         return chosen
+    places: list[Path] = []
     if sys.platform == "win32":
         roots = [os.environ.get(k) for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
         ends = ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe")
@@ -81,7 +82,9 @@ class Browser:
         except PermissionError:
             raise _in_use() from None
         # Its own process group, so that Ctrl+C in the terminal does not kill the window half way.
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+        flags = 0
+        if sys.platform == "win32":
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP
         process = subprocess.Popen(  # noqa: ASYNC220
             [
                 program,

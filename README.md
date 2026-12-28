@@ -14,13 +14,39 @@ you need it, goes on with it if it is still running, and sets up a new one when 
 
 ## Install
 
-You need Python 3.11 or newer, Chrome or Edge, and [uv](https://docs.astral.sh/uv/) or pipx.
+You need [Git](https://git-scm.com/downloads), and Chrome or Edge. Python is installed for you if it is missing.
+
+**1. Install uv,** the tool that installs kaglet. Skip this if you have it. Then open a new terminal.
+
+```powershell
+# Windows (PowerShell)
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+```bash
+# macOS and Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+**2. Install kaglet, and sign in once.**
 
 ```console
-$ uv tool install .            # in the folder with this code
-$ kaglet login                 # once: sign in to Kaggle in the window that opens
-$ kaglet doctor                # checks everything
+$ uv tool install git+https://github.com/shubham-dube/kaglet
+$ kaglet login                 # sign in to Kaggle in the window that opens
 ```
+
+**3. Try it.**
+
+```console
+$ mkdir kaglet-hello
+$ cd kaglet-hello
+$ kaglet init
+$ kaglet sh nproc              # the first time takes about a minute; prints how many processors Kaggle gave you
+```
+
+If `kaglet` is not found, run `uv tool update-shell` and open a new terminal. `kaglet doctor` finds other problems.
+
+**Update:** `uv tool upgrade kaglet`. **Remove:** `uv tool uninstall kaglet`.
 
 An API token is optional. Only `quota`, `save`, `logs`, `output` and `down` need one.
 
@@ -65,6 +91,8 @@ Alpha. The daily work is proven on live Kaggle sessions (December 2026) on Windo
 [docs/](docs/README.md) has the architecture, the decisions and the evidence; [AGENTS.md](AGENTS.md) the working rules.
 
 ```console
+$ git clone https://github.com/shubham-dube/kaglet
+$ cd kaglet
 $ bash testbed/build.sh        # once: a copy of Kaggle's runtime in Docker
 $ bash tests/run.sh            # everything, about a minute
 ```

@@ -26,6 +26,9 @@ dependencies = [
   "watchfiles>=0.24",
 ]
 
+[project.urls]
+Repository = "https://github.com/shubham-dube/kaglet"
+
 [project.scripts]
 kaglet = "kaglet.cli.main:main"
 
