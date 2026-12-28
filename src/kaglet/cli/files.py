@@ -10,11 +10,12 @@ import click
 from ..errors import Conflict, NotFound, UsageError
 from ..features import files
 from .app import App, command
+from .gitbash import REMOTE
 from .output import size
 
 
 @click.command()
-@click.argument("path", default=".")
+@click.argument("path", default=".", type=REMOTE)
 @click.option("-r", "--recursive", is_flag=True)
 @command
 async def ls(app: App, path: str, recursive: bool) -> None:
@@ -34,7 +35,7 @@ async def ls(app: App, path: str, recursive: bool) -> None:
 
 
 @click.command()
-@click.argument("path")
+@click.argument("path", type=REMOTE)
 @command
 async def cat(app: App, path: str) -> None:
     """Print a file."""
@@ -44,7 +45,7 @@ async def cat(app: App, path: str) -> None:
 
 
 @click.command()
-@click.argument("paths", nargs=-1, required=True)
+@click.argument("paths", nargs=-1, required=True, type=REMOTE)
 @click.option("-o", "--output", type=click.Path(path_type=Path), default=Path("outputs"), show_default=True)
 @click.option("--force", is_flag=True, help="Replace local files that are different.")
 @command
@@ -73,7 +74,7 @@ async def get(app: App, paths: tuple[str, ...], output: Path, force: bool) -> No
 
 @click.command()
 @click.argument("sources", nargs=-1, required=True, type=click.Path(exists=True, path_type=Path))
-@click.argument("target")
+@click.argument("target", type=REMOTE)
 @click.option("--force", is_flag=True, help="Replace files that are different on the runtime.")
 @command
 async def put(app: App, sources: tuple[Path, ...], target: str, force: bool) -> None:
@@ -111,7 +112,7 @@ async def put(app: App, sources: tuple[Path, ...], target: str, force: bool) -> 
 
 
 @click.command()
-@click.argument("paths", nargs=-1, required=True)
+@click.argument("paths", nargs=-1, required=True, type=REMOTE)
 @click.option("-r", "--recursive", is_flag=True, help="Folders with everything in them.")
 @command
 async def rm(app: App, paths: tuple[str, ...], recursive: bool) -> None:

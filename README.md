@@ -61,6 +61,7 @@ Without a browser: start a session on the website, choose **Run → Kaggle Jupyt
 - **Your code goes one way,** from your folder to the runtime. If a file was changed there, sync stops and tells you
   instead of replacing it. Results come back with `get`, only when you ask.
 - **`.gitignore` is respected,** and `.env`, keys and tokens are never sent. Add more in `.kagletignore`.
+- **Use single quotes around `$`,** as in `kaglet sh 'echo $HOME'`: in double quotes your own terminal fills it in first.
 - **A lost connection does not hurt your work.** `run` and `sh` are jobs on the runtime; `kaglet job logs -f` picks
   up where you were.
 - **The session is still Kaggle's.** It ends by Kaggle's rules and quota, and unsaved files go with it. kaglet does

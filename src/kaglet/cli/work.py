@@ -22,6 +22,7 @@ from ..features import jobs, notebook
 from ..features.sync import Ignore, SyncResult, sync
 from ..runtime import Runtime
 from .app import App, command, plain
+from .gitbash import restore
 from .output import one_line, size
 
 
@@ -165,7 +166,7 @@ async def run(app: App, detach: bool, no_sync: bool, force: bool, script: str, a
         program = ["bash"] if script.endswith(".sh") else ["python"]
         cwd = app.config.remote_dir
         env = {"PYTHONPATH": cwd, **shown_width(), **app.config.env}
-        job = await jobs.start(agent, [*program, script, *args], cwd=cwd, env=env)
+        job = await jobs.start(agent, [*program, script, *map(restore, args)], cwd=cwd, env=env)
         if detach:
             app.out.data["job"] = job["id"]
             app.out.done(f"Job {job['id']} is running. Follow it: kaglet job logs -f {job['id']}")
@@ -182,6 +183,7 @@ async def sh(app: App, detach: bool, command_line: tuple[str, ...]) -> int:
 
     Use single quotes around anything with $ in it. In double quotes your own terminal fills it in first.
     """
+    command_line = tuple(map(restore, command_line))
     text = command_line[0] if len(command_line) == 1 else shlex.join(command_line)
     async with app.agent() as agent:
         there = (await agent.call("fs.mkdir", path=app.config.remote_dir)).data["path"]
