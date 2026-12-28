@@ -14,7 +14,13 @@ December 2026. **Live** = seen by us on Kaggle.
 | A handler on the control channel answers while a cell runs (5–9 ms)                       | Testbed  | spike, both ipykernels                    |
 | Binary frames work both ways on control (1 MB up, 4 MB down, < 0.1 s locally)             | Testbed  | spike                                     |
 | Reconnecting with the same `session_id` continues a running cell; a line may be lost      | Testbed  | spike: ipykernel 6.17.1 lost 1 of 6 lines |
-| **Kaggle's proxy passes our control messages through**                                    | **Unproven** | [live check](../guides/live-check.md) step 3 |
+| **Kaggle's proxy passes our control messages through**                                    | **Live** | Session 389445011, 2026-12-28: `doctor`, and stats, jobs, status during a running cell |
+| Binary data both ways through Kaggle's proxy                                              | Live     | 12 MB up in 25–27 s, down in 17–31 s, same bytes; round trip about 200 ms |
+| Cutting the connection during a cell: the cell finishes, a line of output may be lost     | Live     | 15 of 16 lines; kaglet says so            |
+| Killing the client during a job loses nothing                                             | Live     | 12 of 12 lines                            |
+| Sync, conflict refusal, `run`, `notebook`, `forward`, `jupyter`, terminal with Ctrl+C     | Live     | Same session                              |
+| `ssh`: the server can be installed, and Windows' own client connects                      | Live     | Same session, internet on                 |
+| `input add` attaches a dataset and a competition to a running session                     | Live     | uciml/iris, titanic                       |
 | The public API has `CreateKernelSession` ("interactive session"), `CancelKernelSession`   | Source   | `kagglesdk` 0.1.40; not in the official CLI. kaglet uses only Cancel |
 | Closing the browser window leaves the session running                                     | Unproven | live check step 7                         |
 | No public API returns the Jupyter address                                                 | Source   | `kagglesdk` 0.1.40, all services searched |
@@ -24,7 +30,8 @@ December 2026. **Live** = seen by us on Kaggle.
 
 **What passes on the testbed, with both ipykernels** (`tests/run.sh`): cells, sync, files, jobs and terminals through
 cut connections; ports; `ssh` with Windows' own client; `up` with a real Chrome against a pretend Kaggle website.
-**Never tried anywhere:** `input add`, `login` on the real site, and `shell` or `repl` typed by hand in a Windows console.
+**Not confirmed on Kaggle yet:** `restart` and `interrupt`; `down`, `quota`, `save`, `logs` and `output`,
+which need an API token; and `shell` or `repl` typed by hand in a Windows console.
 
 **A trap we found on the testbed:** ipykernel announces "busy" and "idle" for control messages too, and
 `jupyter_server` 2.12.5 believes them. After any control message, `GET /api/kernels` says `idle` even while a cell
@@ -32,3 +39,6 @@ runs. kaglet therefore asks the kernel itself (or its agent), never that flag.
 
 **A second trap:** Jupyter accepts the WebSocket before its channels exist and silently drops messages that arrive in
 between. Sending right after connecting hung in about one run of ten. kaglet greets the kernel until something answers.
+
+**A third, seen only on Kaggle:** when an upload fills the line, replies can take longer than any short limit. kaglet no
+longer decides by time alone whether its agent is there or the kernel is busy.

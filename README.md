@@ -10,8 +10,8 @@ $ kaglet shell                       # a real terminal, also while a cell is run
 $ kaglet get "models/**/*.pt"        # bring the results home
 ```
 
-> **Status: alpha.** Tested against a local copy of Kaggle's runtime. Not yet proven on Kaggle itself; the
-> [live check](docs/guides/live-check.md) takes about ten minutes and says which parts work for you.
+> **Status: alpha.** The daily loop is proven on a live Kaggle session (December 2026).
+> [What is proven, and what is not yet](docs/research/evidence.md).
 
 ## Install
 

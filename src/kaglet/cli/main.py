@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ import click
 from .. import __version__
 from ..redact import redact
 from . import account, editor, files, session, work
-from .app import App
+from .app import App, reader_left
 
 SECTIONS = {
     "Session": session.COMMANDS,
@@ -72,7 +73,15 @@ def main() -> Any:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     try:
-        return cli.main(standalone_mode=False)
+        try:
+            return cli.main(standalone_mode=False)
+        finally:
+            sys.stdout.flush()
+    except OSError as e:
+        if not reader_left(e):
+            raise
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)  # so that Python's own last flush does not complain
+        sys.exit(1)
     except click.exceptions.Exit as e:
         sys.exit(e.exit_code)
     except click.Abort:

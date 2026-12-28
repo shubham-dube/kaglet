@@ -55,6 +55,13 @@ def plain(error: BaseException) -> BaseException:
     return error
 
 
+def reader_left(error: BaseException) -> bool:
+    """`kaglet ls | head -1`: head has seen enough and is gone. Windows calls that "invalid argument"."""
+    if isinstance(error, BrokenPipeError):
+        return True
+    return sys.platform == "win32" and isinstance(error, OSError) and error.errno == 22 and not error.filename
+
+
 def command(fn: Callable[..., Coroutine[Any, Any, int | None]]) -> Callable[..., None]:
     """Run an async command, print its result once, and turn every failure into a message and an exit code."""
 
@@ -69,10 +76,10 @@ def command(fn: Callable[..., Coroutine[Any, Any, int | None]]) -> Callable[...,
             sys.exit(130)
         except click.ClickException:
             raise
-        except BrokenPipeError:
-            sys.exit(1)
         except BaseException as e:
             error = plain(e)
+            if reader_left(error):
+                raise error from None  # main() ends quietly
             if isinstance(error, TimeoutError):
                 error = KagletError("The runtime did not answer in time.", code="timeout", hint="Try `kaglet doctor`.")
                 error.exit_code = 7
