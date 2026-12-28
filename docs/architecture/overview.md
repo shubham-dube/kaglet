@@ -64,9 +64,10 @@ Calls only go downwards.
 
 | What happens                      | What kaglet does                                                       |
 | --------------------------------- | ---------------------------------------------------------------------- |
-| Connection drops                  | Reconnects with the same Jupyter session id, for up to a minute        |
+| No connection at the start        | Tries for 20 seconds                                                   |
+| Connection drops                  | Reconnects with the same Jupyter session id, for up to 10 minutes      |
 | Drops while a request is waiting  | Repeats it only if repeating is harmless; otherwise says "unknown"     |
 | Kernel restarted                  | The agent is loaded again; jobs keep running because they are detached |
-| Session ended                     | Says so, forgets the address, suggests `kaglet up`                     |
+| Session ended                     | Opens and prepares a new one, if the command makes sense there (ADR-0008) |
 | Kernel busy, agent not yet loaded | Waits (`--wait`) or says so                                            |
 | Server has no control channel     | Falls back to the shell channel: works, but only between cells         |

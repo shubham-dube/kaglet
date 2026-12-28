@@ -20,6 +20,7 @@ from ..state import Route, Store, all_stores, write_atomic
 from . import opening
 from .app import App, command
 from .output import one_line, size
+from .watching import watched
 
 
 @click.command()
@@ -163,7 +164,10 @@ async def status(app: App) -> None:
         out.data["jobs"] = jobs
         out.done(f"{len(jobs)} job(s) running")
         for job in jobs:
+            job["watched"] = watched(job["id"])
             out.done(f"  {job['id']}  {one_line(job['name'])}")
+            if not job["watched"]:
+                out.warn(f"  Nobody stays with it, and Kaggle ends such sessions. Fix: kaglet job watch {job['id']}")
 
 
 @click.command()

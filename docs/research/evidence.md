@@ -24,7 +24,10 @@ December 2026. **Live** = seen by us on Kaggle.
 | A job survives a kernel restart and a real internet outage                                | Live     | 40 of 40 lines                            |
 | `input add` attaches a dataset and a competition to a running session                     | Live     | uciml/iris, titanic                       |
 | The public API has `CreateKernelSession` ("interactive session"), `CancelKernelSession`   | Source   | `kagglesdk` 0.1.40; not in the official CLI. kaglet uses only Cancel |
-| Closing the browser window leaves the session running                                     | Unproven | live check step 7                         |
+| Without any connection a session is ended within 55 min, also with a running job or cell  | Live     | Two sessions, 2026-12-28; an idle one within 43 min |
+| With an open connection it lives on, even idle                                            | Live     | `dev` without a save, followed job; to 55 min so far |
+| `up` signs in by itself, presses Start, and joins a session that still runs               | Live     | 15 s to rejoin, 40–65 s for a new one     |
+| Several CPU sessions at once                                                              | Live     | 4                                         |
 | No public API returns the Jupyter address                                                 | Source   | `kagglesdk` 0.1.40, all services searched |
 | `kagglehub` attaches datasets, models and competitions from inside a session              | Source   | `kagglehub` 1.0.4, `kaggle_cache_resolver.py` |
 | Interactive GPU: 1 session; hard limit 12 h; idle limit about 40–60 min                   | Reported | `rnt`                                     |

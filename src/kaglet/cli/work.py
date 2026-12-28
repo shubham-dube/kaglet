@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import os
 import shlex
 import shutil
 import signal
@@ -22,6 +23,7 @@ from ..errors import KagletError, KernelDied, LinkLost, NotConnected, UsageError
 from ..features import jobs, notebook
 from ..features.sync import Ignore, SyncResult, sync
 from ..runtime import Runtime
+from . import watching
 from .app import App, command, plain
 from .gitbash import restore
 from .output import one_line, size
@@ -77,6 +79,9 @@ async def sync_(app: App, force: bool, dry_run: bool, reload: bool) -> None:
             await tell_loaded(app, agent, result, reload)
 
 
+QUIET = float(os.environ.get("KAGLET_QUIET", 45 * 60))  # seconds without a save before dev lets go
+
+
 @click.command()
 @click.option("--reload", is_flag=True, help="Make the kernel forget old versions of your modules at each change.")
 @command
@@ -87,6 +92,11 @@ async def dev(app: App, reload: bool) -> None:
     while True:
         try:
             await _dev(app, reload)
+            app.out.say(
+                f"{time.strftime('%H:%M:%S')}  Nothing saved for {QUIET // 60:.0f} minutes, so kaglet let go of the session; "
+                "Kaggle may end it. Your next save connects again."
+            )
+            await anext(_changes(app))
         except LinkLost:
             app.out.warn("Still no connection to Kaggle; trying again. Ctrl+C stops.")
             await asyncio.sleep(5)
@@ -127,10 +137,34 @@ async def _dev(app: App, reload: bool) -> None:
 
         await once()
         app.out.say("Watching for changes. Ctrl+C stops.")
-        async for _ in _changes(app, runtime.socket.gone):
-            await once()
-        await runtime.agent()  # we only get here when the connection is gone: says why
-        await once()
+        stop, last = asyncio.Event(), time.monotonic()
+
+        async def gone() -> None:
+            await runtime.socket.gone.wait()
+            stop.set()
+
+        async def quiet() -> None:
+            """An open connection keeps a session alive. Nobody working is no reason to use up Kaggle hours."""
+            while True:
+                await asyncio.sleep(min(60, QUIET))
+                if time.monotonic() - last < QUIET:
+                    continue
+                with contextlib.suppress(KagletError, TimeoutError):
+                    found = (await (await runtime.agent()).call("job.list")).data["jobs"]
+                    if not any(j["state"] == "running" for j in found) and not await runtime.busy():
+                        return stop.set()
+
+        tasks = [asyncio.create_task(gone()), asyncio.create_task(quiet())]
+        try:
+            async for _ in _changes(app, stop):
+                last = time.monotonic()
+                await once()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if runtime.socket.gone.is_set():
+            await once()  # says why
 
 
 def _up(path: str) -> list[str]:
@@ -198,6 +232,8 @@ async def run(app: App, detach: bool, no_sync: bool, force: bool, script: str, a
         if detach:
             app.out.data["job"] = job["id"]
             app.out.done(f"Job {job['id']} is running. Follow it: kaglet job logs -f {job['id']}")
+            watching.watch(app, job["id"])
+            watching.say_watching(app, job["id"])
             return 0
         return await follow(app, agent, job["id"])
 
@@ -219,6 +255,8 @@ async def sh(app: App, detach: bool, command_line: tuple[str, ...]) -> int:
         if detach:
             app.out.data["job"] = job["id"]
             app.out.done(f"Job {job['id']} is running. Follow it: kaglet job logs -f {job['id']}")
+            watching.watch(app, job["id"])
+            watching.say_watching(app, job["id"])
             return 0
         code = await follow(app, agent, job["id"])
         await agent.call("job.remove", id=job["id"])
@@ -263,7 +301,12 @@ async def job_logs(app: App, id: str | None, follow_: bool, tail: int | None) ->
         id = await jobs.resolve(agent, id)
         offset = -1024 * tail if tail else 0
         if follow_:
-            return await follow(app, agent, id, offset, stop_on_interrupt=False)
+            try:
+                return await follow(app, agent, id, offset, stop_on_interrupt=False)
+            except asyncio.CancelledError:
+                watching.watch(app, id)
+                app.out.say(f"\nStill running, and still watched in the background. Stop it: kaglet job stop {id}")
+                raise
         while True:
             reply = await agent.call("job.read", id=id, offset=offset, length=jobs.PIECE)
             app.out.raw(reply.body)
@@ -271,6 +314,24 @@ async def job_logs(app: App, id: str | None, follow_: bool, tail: int | None) ->
             if len(reply.body) < jobs.PIECE:
                 break
         app.out.data.update(job=id, state=reply.data["state"], exit=reply.data["exit"])
+    return 0
+
+
+@job.command("watch")
+@click.argument("id", required=False)
+@click.option("--here", is_flag=True, hidden=True)
+@command
+async def job_watch(app: App, id: str | None, here: bool) -> int:
+    """Stay with a running job in the background, so that Kaggle does not end the session under it.
+
+    Kaggle ends a session that nobody is connected to. `run -d` and `sh -d` do this by themselves.
+    """
+    if here and id:
+        return await watching.stay(app, id)
+    async with app.agent() as agent:
+        id = await jobs.resolve(agent, id)
+    watching.watch(app, id)
+    watching.say_watching(app, id)
     return 0
 
 

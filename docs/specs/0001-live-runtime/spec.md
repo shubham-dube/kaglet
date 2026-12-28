@@ -32,4 +32,4 @@ Everything needed to work on a Kaggle session from a local folder.
 ## Done when
 
 - Unit tests pass on Windows and Linux; integration tests pass on both ipykernels.
-- The [live check](../../guides/live-check.md) passes on a real session. **Open: needs a Kaggle sign-in.**
+- The [live check](../../guides/live-check.md) passes on a real session. Done on 2026-12-28, except the commands that need an API token.

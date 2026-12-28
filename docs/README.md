@@ -2,6 +2,7 @@
 
 | Read this                                                | For                                                          |
 | -------------------------------------------------------- | ------------------------------------------------------------ |
+| **[guides/using-kaglet.md](guides/using-kaglet.md)**      | **How to use kaglet**                                        |
 | [architecture/overview.md](architecture/overview.md)     | How the system fits together                                 |
 | [architecture/protocol.md](architecture/protocol.md)     | The messages between your machine and the agent              |
 | [architecture/security.md](architecture/security.md)     | What is secret, where it is kept, what can go wrong          |
