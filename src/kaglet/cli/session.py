@@ -10,14 +10,14 @@ from pathlib import Path
 import click
 
 from .. import __version__
-from ..config import FILE, Config, parse_notebook, render, slug
-from ..errors import KagletError, NotConnected, NotSignedIn, UsageError
+from ..config import FILE, Config, load, parse_notebook, render
+from ..errors import KagletError, LinkLost, NotConnected, NotSignedIn, UsageError
 from ..features.sync import scan
-from ..jupyter.url import kernel_in, parse_address
 from ..kaggle import browser
 from ..kaggle.api import KaggleApi, find_credentials
 from ..runtime import Runtime, discover, open_runtime
-from ..state import Route, write_atomic
+from ..state import Route, Store, all_stores, write_atomic
+from . import opening
 from .app import App, command
 from .output import one_line, size
 
@@ -47,13 +47,6 @@ async def login(app: App) -> None:
         app.out.say("For quota, save, logs and down, also run `kaggle auth login` or create an API token on Kaggle.")
 
 
-async def _use(app: App, address: str) -> Route:
-    base, run_id = parse_address(address)
-    route = await discover(base, run_id, kernel_in(address))
-    app.store.save(route)
-    return route
-
-
 async def _welcome(app: App, route: Route, wait: float) -> None:
     async with open_runtime(route) as runtime:
         try:
@@ -65,6 +58,7 @@ async def _welcome(app: App, route: Route, wait: float) -> None:
             app.out.done("Connected. The kernel is busy; kaglet finishes setting up at the first command after that.")
             return
         stats = (await agent.call("stats")).data
+        await opening.prepare(app, agent)
     app.out.data = {"run_id": route.run_id, "ready": True, "python": runtime.info["python"], "stats": stats}
     gpus = ", ".join(g["name"] for g in stats["gpus"]) or "no GPU"
     app.out.done(
@@ -79,52 +73,13 @@ async def _welcome(app: App, route: Route, wait: float) -> None:
 @click.option("--timeout", default=600.0, show_default=True, help="Seconds to wait for the session.")
 @command
 async def up(app: App, notebook: str | None, new: bool, timeout: float) -> None:
-    """Open a Kaggle session and connect this folder to it."""
-    config = app.config
-    saved = app.store.load()
-    if saved and not new and not notebook:
-        try:
-            route = await discover(saved.base_url, saved.run_id, saved.kernel_id)
-            app.store.save(route)
-            return await _welcome(app, route, app.wait)
-        except NotConnected:
-            app.store.clear()
-            app.out.say("The last session has ended; opening a new one.")
-    target = None if new else parse_notebook(notebook) if notebook else config.notebook
-    if target is None and not new:
-        target = await _create(app, config)
-    address, found = await browser.open_session(target, app.out.say, timeout=timeout)
-    route = await _use(app, address)
-    if found and found != config.notebook:
-        _remember(app, config, found)
+    """Resume this folder's session, or open one if there is none. Then sync, attach inputs and run the setup."""
+    if notebook and new:
+        raise UsageError("Give a notebook or --new, not both.")
+    route = await opening.open_session(
+        app, notebook=parse_notebook(notebook) if notebook else None, new=new, timeout=timeout
+    )
     await _welcome(app, route, max(app.wait, 60))
-
-
-async def _create(app: App, config: Config) -> str | None:
-    """With an API token, make the project's notebook with the right settings. Without one, Kaggle's own new page."""
-    if find_credentials() is None:
-        return None
-    title = f"{slug(config.root.name)}-{time.strftime('%m%d%H%M')}"
-    book = {"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}
-    async with KaggleApi() as api:
-        name = f"{await api.username()}/{slug(title)}"
-        app.out.say(f"Creating a private notebook, {name}…")
-        await api.save(
-            name, book, run=False, title=title, accelerator=config.accelerator, internet=config.internet, new=True
-        )
-    _remember(app, config, name)
-    return name
-
-
-def _remember(app: App, config: Config, notebook: str) -> None:
-    if not config.exists:
-        config.notebook = notebook
-        write_atomic(config.root / FILE, render(config).encode())
-        app.out.say(f"Wrote {FILE}")
-    elif config.notebook is None:
-        path = config.root / FILE
-        lines = [x for x in path.read_text("utf-8").splitlines() if not x.startswith("# notebook = ")]
-        write_atomic(path, "\n".join([f'notebook = "{notebook}"', *lines, ""]).encode())
 
 
 @click.command()
@@ -142,7 +97,7 @@ async def connect(app: App, from_stdin: bool) -> None:
         raise UsageError("With --json, give the address on standard input: --stdin")
     else:
         address = click.prompt("Address (hidden)", hide_input=True, err=True)
-    await _welcome(app, await _use(app, address), app.wait)
+    await _welcome(app, await opening.use(app, address), app.wait)
 
 
 @click.command()
@@ -179,28 +134,63 @@ async def disconnect(app: App) -> None:
     app.out.done("Forgotten. The session itself keeps running until Kaggle ends it.")
 
 
+def _age(route: Route) -> str:
+    minutes = int(time.time() - route.saved_at) // 60
+    return f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
+
+
 @click.command()
 @command
 async def status(app: App) -> None:
-    """Is there a session, and what is it doing?"""
+    """Is there a session for this folder, and what is it doing?"""
+    out, notebook = app.out, app.config.notebook
+    out.data = {"folder": str(app.config.root), "notebook": notebook, "run_id": None, "kernel": None, "jobs": None}
+    out.done(f"{app.config.root}{f' · {notebook}' if notebook else ''}")
     async with app.runtime() as runtime:
-        out = app.out
-        out.data = {"run_id": runtime.route.run_id, "kernel": "busy", "jobs": None}
+        route = runtime.route
+        out.data.update(run_id=route.run_id, kernel="busy", connected_since=route.saved_at)
         try:
             agent = await runtime.agent()
         except KagletError as e:
             if e.code != "busy":
                 raise
-            out.done(f"Session {runtime.route.run_id}: kernel busy")
+            out.done(f"Session {route.run_id}: kernel busy, connected for {_age(route)}")
             out.done("kaglet is not loaded in this kernel yet; it will be when the cell ends.")
             return
         out.data["kernel"] = "busy" if await runtime.busy() else "idle"
-        out.done(f"Session {runtime.route.run_id}: kernel {out.data['kernel']}")
+        out.done(f"Session {route.run_id}: kernel {out.data['kernel']}, connected for {_age(route)}")
         jobs = [j for j in (await agent.call("job.list")).data["jobs"] if j["state"] == "running"]
         out.data["jobs"] = jobs
         out.done(f"{len(jobs)} job(s) running")
         for job in jobs:
             out.done(f"  {job['id']}  {one_line(job['name'])}")
+
+
+@click.command()
+@command
+async def sessions(app: App) -> None:
+    """Every folder on this machine that has a running session."""
+
+    async def look(store: Store) -> list[str] | None:
+        route = store.load()
+        if route is None:
+            return None
+        try:
+            await discover(route.base_url, route.run_id, route.kernel_id)
+        except LinkLost:
+            return [store.project, route.run_id, _age(route), "no answer"]
+        except NotConnected:
+            store.clear()
+            return None
+        notebook = load(Path(store.project)).notebook if Path(store.project).is_dir() else None
+        return [store.project, route.run_id, _age(route), notebook or ""]
+
+    found = [r for r in await asyncio.gather(*(look(s) for s in all_stores())) if r]
+    app.out.data["sessions"] = [dict(zip(("folder", "run_id", "connected", "notebook"), r, strict=True)) for r in found]
+    if found:
+        app.out.table(found, "folder", "session", "connected", "notebook")
+    else:
+        app.out.done("No folder has a running session.")
 
 
 @click.command()
@@ -278,4 +268,4 @@ async def interrupt(app: App) -> None:
     app.out.done("Interrupted.")
 
 
-COMMANDS = [init, login, up, connect, down, disconnect, status, doctor, restart, interrupt]
+COMMANDS = [init, login, up, connect, down, disconnect, status, sessions, doctor, restart, interrupt]

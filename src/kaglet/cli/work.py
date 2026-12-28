@@ -10,6 +10,7 @@ import shutil
 import signal
 import sys
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -17,13 +18,14 @@ import click
 from watchfiles import awatch
 
 from ..agent.link import AgentLink
-from ..errors import KagletError, KernelDied, LinkLost, UsageError
+from ..errors import KagletError, KernelDied, LinkLost, NotConnected, UsageError
 from ..features import jobs, notebook
 from ..features.sync import Ignore, SyncResult, sync
 from ..runtime import Runtime
 from .app import App, command, plain
 from .gitbash import restore
 from .output import one_line, size
+from .pulling import bringing_results
 
 
 async def do_sync(app: App, agent: AgentLink, *, force: bool = False, dry_run: bool = False) -> SyncResult:
@@ -68,7 +70,7 @@ async def tell_loaded(app: App, agent: AgentLink, result: SyncResult, reload: bo
 @command
 async def sync_(app: App, force: bool, dry_run: bool, reload: bool) -> None:
     """Send changed files to the runtime. Works while a cell is running."""
-    async with app.agent() as agent:
+    async with app.agent(start=True) as agent:
         result = await do_sync(app, agent, force=force, dry_run=dry_run)
         app.out.done(summary(result))
         if not dry_run:
@@ -82,7 +84,31 @@ async def dev(app: App, reload: bool) -> None:
     """Keep the runtime in step with your folder: syncs at every save, until Ctrl+C."""
     if app.out.as_json:
         raise UsageError("dev does not support --json")
-    async with app.runtime() as runtime:
+    while True:
+        try:
+            await _dev(app, reload)
+        except LinkLost:
+            app.out.warn("Still no connection to Kaggle; trying again. Ctrl+C stops.")
+            await asyncio.sleep(5)
+        except NotConnected:
+            if not app.may_start:
+                raise
+            app.out.warn("The Kaggle session has ended. A new one opens at your next save. Ctrl+C stops.")
+            await anext(_changes(app))
+
+
+async def _changes(app: App, stop: asyncio.Event | None = None) -> AsyncIterator[None]:
+    """Yields when something that is synced has changed."""
+    root = app.config.root
+    async for changes in awatch(root, debounce=300, step=50, stop_event=stop):
+        ignore = Ignore(app.config)
+        paths = [Path(p).relative_to(root).as_posix() for _, p in changes]
+        if any(not any(ignore.ignored(part, True) for part in _up(p)) for p in paths):
+            yield
+
+
+async def _dev(app: App, reload: bool) -> None:
+    async with app.runtime(start=True) as runtime:
 
         async def once() -> None:
             try:
@@ -94,19 +120,17 @@ async def dev(app: App, reload: bool) -> None:
             except (KernelDied, TimeoutError):
                 runtime.forget_agent()
                 app.out.warn("The kernel restarted; setting up again at the next change.")
-            except LinkLost:
+            except (LinkLost, NotConnected):
                 raise
             except KagletError as e:
                 app.out.failure(e)
 
         await once()
         app.out.say("Watching for changes. Ctrl+C stops.")
-        root = app.config.root
-        async for changes in awatch(root, debounce=300, step=50):
-            ignore = Ignore(app.config)
-            paths = [Path(p).relative_to(root).as_posix() for _, p in changes]
-            if any(not any(ignore.ignored(part, True) for part in _up(p)) for p in paths):
-                await once()
+        async for _ in _changes(app, runtime.socket.gone):
+            await once()
+        await runtime.agent()  # we only get here when the connection is gone: says why
+        await once()
 
 
 def _up(path: str) -> list[str]:
@@ -120,15 +144,19 @@ def _up(path: str) -> list[str]:
 async def follow(app: App, agent: AgentLink, id: str, offset: int = 0, *, stop_on_interrupt: bool = True) -> int:
     log = jobs.Follow(agent, id, offset)
     try:
-        async for piece in log:
-            app.out.raw(piece)
+        async with bringing_results(app, agent):
+            async for piece in log:
+                app.out.raw(piece)
     except asyncio.CancelledError:
         if stop_on_interrupt:
             task = asyncio.current_task()
             if task:
                 task.uncancel()
             app.out.say("\nStopping the job…")
-            await agent.call("job.stop", id=id, sig="INT")
+            try:
+                await agent.call("job.stop", id=id, sig="INT", timeout=15)
+            except (KagletError, TimeoutError):
+                app.out.warn(f"No connection, so it may still be running. Later: kaglet job stop {id}")
         raise
     app.out.data.update(job=id, state=log.state, exit=log.exit)
     if log.state == "lost":
@@ -158,7 +186,7 @@ async def run(app: App, detach: bool, no_sync: bool, force: bool, script: str, a
         raise UsageError(f"No such script in the project: {script}", hint="For other commands use `kaglet sh`.")
     if script.endswith(".ipynb"):
         raise UsageError("That is a notebook.", hint=f"Use `kaglet notebook {script}`.")
-    async with app.agent() as agent:
+    async with app.agent(start=True) as agent:
         if not no_sync:
             result = await do_sync(app, agent, force=force)
             if result.changed:
@@ -185,7 +213,7 @@ async def sh(app: App, detach: bool, command_line: tuple[str, ...]) -> int:
     """
     command_line = tuple(map(restore, command_line))
     text = command_line[0] if len(command_line) == 1 else shlex.join(command_line)
-    async with app.agent() as agent:
+    async with app.agent(start=True) as agent:
         there = (await agent.call("fs.mkdir", path=app.config.remote_dir)).data["path"]
         job = await jobs.start(agent, text, cwd=there, env={**shown_width(), **app.config.env})
         if detach:
@@ -352,7 +380,7 @@ async def exec_(app: App, code: str | None, sync_first: bool, force: bool) -> in
         if sys.stdin.isatty():
             raise UsageError("Give some code, or pipe it in.")
         code = sys.stdin.read()
-    async with app.runtime() as runtime:
+    async with app.runtime(start=True) as runtime:
         if sync_first:
             agent = await runtime.agent(app.wait)
             await tell_loaded(app, agent, await do_sync(app, agent, force=force), True)
@@ -379,11 +407,11 @@ async def notebook_(app: App, path: Path, cells: str | None, inplace: bool, keep
     def on_cell(number: int, code: str) -> None:
         app.out.say(f"[{number}] {code.strip().splitlines()[0][:80]}")
 
-    async with app.runtime() as runtime:
+    async with app.runtime(start=True) as runtime:
         if not no_sync:
             agent = await runtime.agent(app.wait)
             await tell_loaded(app, agent, await do_sync(app, agent), True)
-        async with ctrl_c_interrupts(runtime):
+        async with bringing_results(app, await runtime.agent(app.wait)), ctrl_c_interrupts(runtime):
             failed = await notebook.run(
                 runtime,
                 path,
@@ -407,7 +435,7 @@ async def repl(app: App) -> None:
 
     if app.out.as_json:
         raise UsageError("repl does not support --json")
-    async with app.runtime() as runtime:
+    async with app.runtime(start=True) as runtime:
         await runtime.agent(app.wait)
         lines: list[str] = []
         while True:

@@ -14,6 +14,7 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .errors import KagletError
 
@@ -98,13 +99,17 @@ class Route:
     base_url: str = field(repr=False)
     run_id: str
     kernel_id: str
-    saved_at: float = field(default_factory=time.time)
+    saved_at: float = field(default_factory=time.time)  # when this folder first saw this session
+    folder: str = ""
+    prepared: bool = False  # inputs attached and setup done
 
 
 class Store:
     def __init__(self, project: Path):
         name = hashlib.sha256(os.path.normcase(str(project.resolve())).encode()).hexdigest()[:24]
+        self.project = str(project.resolve())
         self._path = home() / "routes" / name
+        self.results = home() / "results" / f"{name}.json"  # what came back, to tell it from a person's own edits
 
     def load(self) -> Route | None:
         try:
@@ -116,6 +121,7 @@ class Store:
 
     def save(self, route: Route) -> None:
         try:
+            route.folder = self.project
             private_dir(home())
             private_dir(self._path.parent)
             write_atomic(self._path, protect(json.dumps(asdict(route)).encode()))
@@ -124,6 +130,51 @@ class Store:
 
     def clear(self) -> None:
         self._path.unlink(missing_ok=True)
+
+
+def all_stores() -> list[Store]:
+    """Every folder that has a saved session."""
+    found = []
+    for path in sorted((home() / "routes").glob("*")) if (home() / "routes").is_dir() else []:
+        try:
+            folder = json.loads(unprotect(path.read_bytes())).get("folder")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if folder:
+            found.append(Store(Path(folder)))
+    return found
+
+
+class Lock:
+    """Held by one kaglet process at a time; freed by the system if that process dies."""
+
+    def __init__(self, name: str):
+        self.path = home() / name
+        self._file: Any = None
+
+    def take(self) -> bool:
+        private_dir(home())
+        file = self.path.open("a+b")
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                file.seek(0)
+                msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            file.close()
+            return False
+        self._file = file
+        return True
+
+    def free(self) -> None:
+        if self._file:
+            self._file.close()
+            self._file = None
 
 
 def is_link(path: Path | os.DirEntry[str]) -> bool:

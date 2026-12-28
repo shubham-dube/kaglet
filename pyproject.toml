@@ -30,7 +30,7 @@ dependencies = [
 kaglet = "kaglet.cli.main:main"
 
 [dependency-groups]
-dev = ["mypy>=1.13", "pytest>=8.3", "pytest-asyncio>=0.25", "pytest-timeout>=2.3", "pytest-xdist>=3.6", "ruff>=0.8"]
+dev = ["mypy>=1.13", "pytest>=8.3", "pytest-asyncio>=0.25", "pytest-timeout>=2.3", "pytest-xdist>=3.6", "pywinpty>=2; sys_platform == 'win32'", "ruff>=0.8"]
 
 [tool.hatch.version]
 path = "src/kaglet/__init__.py"

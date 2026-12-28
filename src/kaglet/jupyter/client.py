@@ -19,10 +19,17 @@ from .url import ORIGIN
 
 log = logging.getLogger(__name__)
 
-RECONNECT_FOR = 60.0
+CONNECT_FOR = 20.0  # at the start of a command
+RECONNECT_FOR = 600.0  # in the middle of one: a train tunnel, a laptop waking up
 GREET_EVERY = 0.4
 GREET_FOR = 20.0
 _GONE = {401, 403, 404, 410}
+
+
+def _say_waiting(already: bool) -> bool:
+    if not already:
+        log.warning("No connection to Kaggle; trying again for %d seconds…", CONNECT_FOR)
+    return True
 
 
 class SessionEnded(NotConnected):
@@ -45,6 +52,7 @@ class JupyterServer:
         await self.http.close()
 
     async def _call(self, method: str, path: str, *, tries: int = 1) -> Any:
+        until, waited = time.monotonic() + CONNECT_FOR, False
         while True:
             tries -= 1
             try:
@@ -63,6 +71,12 @@ class JupyterServer:
                     except (aiohttp.ContentTypeError, ValueError):
                         raise RemoteError("Kaggle answered with a web page instead of data") from None
             except (aiohttp.ClientError, TimeoutError) as e:
+                if isinstance(e, aiohttp.ClientConnectorError) and time.monotonic() < until:
+                    # Nothing was sent, so this is safe for every method.
+                    waited = _say_waiting(waited)
+                    await asyncio.sleep(1)
+                    tries += 1
+                    continue
                 if tries > 0:
                     await asyncio.sleep(0.5)
                     continue
@@ -119,9 +133,19 @@ class KernelSocket:
         self._inboxes: dict[str, asyncio.Queue[Item]] = {}
         self._reader: asyncio.Task[None] | None = None
         self._failed: KagletError | None = None
+        self.gone = asyncio.Event()  # set when it is lost for good
 
     async def __aenter__(self) -> Self:
-        await self._connect()
+        until, waited = time.monotonic() + CONNECT_FOR, False
+        while True:
+            try:
+                await self._connect()
+                break
+            except LinkLost:
+                if time.monotonic() > until:
+                    raise
+            waited = _say_waiting(waited)
+            await asyncio.sleep(1)
         self._reader = asyncio.create_task(self._read())
         return self
 
@@ -185,18 +209,26 @@ class KernelSocket:
             except KagletError as e:
                 self._failed = e
                 self._up.set()
+                self.gone.set()
                 self._broadcast(e)
                 return
             self._broadcast(Restored())
 
     async def _reconnect(self) -> None:
-        until, delay = time.monotonic() + RECONNECT_FOR, 0.25
+        began, delay, told = time.monotonic(), 0.25, False
         while True:
             try:
-                return await self._connect()
+                await self._connect()
+                if told:
+                    log.warning("Connected again.")
+                return
             except LinkLost:
-                if time.monotonic() + delay > until:
-                    raise LinkLost("The connection was lost and did not come back within a minute.") from None
+                away = time.monotonic() - began
+                if away + delay > RECONNECT_FOR:
+                    raise LinkLost(f"The connection was lost and did not come back in {RECONNECT_FOR:.0f} s.") from None
+                if away > 3 and not told:
+                    told = True
+                    log.warning("The connection was lost; trying again for %d minutes…", RECONNECT_FOR / 60)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 5)
 

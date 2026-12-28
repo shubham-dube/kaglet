@@ -9,9 +9,11 @@ import click
 
 from ..errors import Conflict, NotFound, UsageError
 from ..features import files
+from ..features.results import Results
 from .app import App, command
 from .gitbash import REMOTE
 from .output import size
+from .pulling import tell_pulled
 
 
 @click.command()
@@ -79,7 +81,7 @@ async def get(app: App, paths: tuple[str, ...], output: Path, force: bool) -> No
 @command
 async def put(app: App, sources: tuple[Path, ...], target: str, force: bool) -> None:
     """Upload files or folders of any size: kaglet put weights.pt models/"""
-    async with app.agent() as agent:
+    async with app.agent(start=True) as agent:
         try:
             folder = (await agent.call("fs.stat", path=target)).data["type"] == "dir"
         except NotFound:
@@ -123,4 +125,16 @@ async def rm(app: App, paths: tuple[str, ...], recursive: bool) -> None:
     app.out.done("\n".join(f"Removed {p}" for p in gone))
 
 
-COMMANDS = [ls, cat, get, put, rm]
+@click.command()
+@click.option("--force", is_flag=True, help="Replace files you changed here.")
+@command
+async def pull(app: App, force: bool) -> None:
+    """Bring the project's results home (the folders in run.results; outputs, if not changed)."""
+    async with app.agent() as agent:
+        found = await Results(app.config, app.store.results).pull(agent, limit=None, force=force)
+    tell_pulled(app, found)
+    if not (found.saved or found.kept or found.unready):
+        app.out.done("Nothing new.")
+
+
+COMMANDS = [ls, cat, get, put, pull, rm]

@@ -12,7 +12,7 @@ import sys
 import click
 from aiohttp import web
 
-from ..errors import NotConnected, UsageError
+from ..errors import UsageError
 from ..features import console, ports, ssh
 from ..features.relay import Relay
 from .app import App, command
@@ -24,7 +24,7 @@ async def shell(app: App) -> int:
     """A real terminal on the runtime. Works while a cell is running."""
     if app.out.as_json:
         raise UsageError("shell does not support --json")
-    async with app.agent() as agent:
+    async with app.agent(start=True) as agent:
         return await console.shell(agent, app.config.remote_dir)
 
 
@@ -59,8 +59,8 @@ async def jupyter(app: App, port: int) -> None:
     In VS Code: Select Kernel → Existing Jupyter Server → paste. The address stays the same for this run, even when
     `kaglet up` moves to a new session.
     """
-    if app.store.load() is None:
-        raise NotConnected("This folder is not connected to a Kaggle session.")
+    async with app.runtime(start=True):
+        pass  # there is a session, and it answers
     token = secrets.token_urlsafe(24)
     runner = web.AppRunner(Relay(app.store, token).app(), access_log=None)
     await runner.setup()
@@ -87,7 +87,7 @@ async def ssh_(app: App, install: bool, args: tuple[str, ...]) -> int:
     `kaglet ssh --install` prepares VS Code: then choose Remote-SSH → Connect to Host → kaggle-<project>.
     """
     path = ssh.write_config(app.config)
-    async with app.agent() as agent:
+    async with app.agent(start=True) as agent:
         if not agent.streaming:
             agent.stream("tcp.open")
         await agent.call("fs.mkdir", path=app.config.remote_dir)

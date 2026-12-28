@@ -75,7 +75,8 @@ class Ignore:
 
     def __init__(self, config: Config):
         self.root = config.root
-        self.last = GitIgnoreSpec.from_lines([*_lines(config.root / ".kagletignore"), *config.ignore])
+        results = [f"/{name}/" for name in config.results]  # they only ever come back
+        self.last = GitIgnoreSpec.from_lines([*_lines(config.root / ".kagletignore"), *config.ignore, *results])
         self.specs: list[tuple[PurePosixPath, GitIgnoreSpec]] = []
         self.default = GitIgnoreSpec.from_lines(DEFAULT_IGNORE)
         self.above: list[tuple[str, GitIgnoreSpec]] = []

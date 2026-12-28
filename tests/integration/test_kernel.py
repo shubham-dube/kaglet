@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from kaglet.agent.link import run_cell
-from kaglet.errors import Busy, KernelDied, RemoteError
+from kaglet.errors import Busy, KernelDied, LinkLost, RemoteError
 from kaglet.runtime import open_runtime
 from kaglet.state import Route
 
@@ -166,3 +166,17 @@ async def test_without_control_messages_the_shell_is_used(runtime, monkeypatch):
     assert (await agent.call("fs.read", path="/tmp/fb/.kaglet-a1.part", length=9999)).body == b"\x00\xff" * 1000
     with pytest.raises(RemoteError, match="not available"):
         agent.stream("term.open")
+
+
+async def test_starting_without_internet_waits_for_it(kernel, wire, monkeypatch):
+    route = Route(f"http://127.0.0.1:{wire.port}/k/1/test-token/proxy", "1", kernel[1])
+    cut = asyncio.create_task(wire.cut(2.5))
+    await asyncio.sleep(0.1)
+    async with open_runtime(route) as runtime:
+        assert (await runtime.execute("1 + 1")).ok
+    await cut
+    monkeypatch.setattr("kaglet.jupyter.client.CONNECT_FOR", 1.0)
+    wire.server.close()
+    with pytest.raises(LinkLost):
+        async with open_runtime(route):
+            pass

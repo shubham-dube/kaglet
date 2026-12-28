@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import os
@@ -51,16 +52,17 @@ class Redacting(logging.Formatter):
 @click.option(
     "--wait", default=0.0, metavar="SECONDS", help="Wait this long for a busy kernel at the first connection."
 )
+@click.option("--no-up", is_flag=True, help="Fail when there is no session, instead of opening one.")
 @click.option("-v", "--verbose", is_flag=True, help="Show what happens underneath.")
 @click.pass_context
-def cli(ctx: click.Context, project: Path, as_json: bool, wait: float, verbose: bool) -> None:
+def cli(ctx: click.Context, project: Path, as_json: bool, wait: float, no_up: bool, verbose: bool) -> None:
     """Work on a live Kaggle runtime from your own editor and terminal."""
     handler = logging.StreamHandler()
     handler.setFormatter(Redacting("%(message)s"))
     log = logging.getLogger("kaglet")
     log.handlers[:] = [handler]
     log.setLevel(logging.DEBUG if verbose else logging.WARNING)
-    ctx.obj = App(project, as_json, wait)
+    ctx.obj = App(project, as_json, wait, not no_up)
 
 
 for _commands in SECTIONS.values():
@@ -69,6 +71,8 @@ for _commands in SECTIONS.values():
 
 
 def main() -> Any:
+    if sys.platform == "win32":  # some shells start background programs with Ctrl+C switched off
+        ctypes.WinDLL("kernel32").SetConsoleCtrlHandler(None, False)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")

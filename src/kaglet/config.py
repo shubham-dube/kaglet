@@ -26,6 +26,10 @@ class Config:
     max_file_mb: int = 50
     max_total_mb: int = 200
     env: dict[str, str] = field(default_factory=dict)
+    auto_up: bool = True
+    results: list[str] = field(default_factory=lambda: ["outputs"])
+    inputs: list[str] = field(default_factory=list)
+    setup: str = ""
 
     def __post_init__(self) -> None:
         if not self.remote_dir:
@@ -61,9 +65,10 @@ def find_root(start: Path) -> Path:
 
 
 _SHAPE: dict[str, dict[str, type]] = {
-    "": {"notebook": str, "accelerator": str, "internet": bool, "remote_dir": str},
+    "": {"notebook": str, "accelerator": str, "internet": bool, "remote_dir": str, "auto_up": bool},
     "sync": {"ignore": list, "max_file_mb": int, "max_total_mb": int},
-    "run": {"env": dict},
+    "run": {"env": dict, "results": list},
+    "session": {"inputs": list, "setup": str},
 }
 
 
@@ -90,6 +95,12 @@ def load(start: Path) -> Config:
         if not remote.startswith("/") or ".." in remote.split("/") or remote.rstrip("/") in ("", "/kaggle", WORKING):
             raise UsageError(f"{FILE}: remote_dir must be a folder of its own, such as {WORKING}/my-project")
         values["remote_dir"] = remote.rstrip("/")
+    for name in values.get("results", []):
+        if not isinstance(name, str) or not re.fullmatch(
+            r"(?!\.\.?(/|$))[^/\\*?:]+(/(?!\.\.?(/|$))[^/\\*?:]+)*", name.rstrip("/")
+        ):
+            raise UsageError(f"{FILE}: run.results are folders inside the project, such as outputs, not {name!r}")
+    values["results"] = [name.rstrip("/") for name in values.get("results", ["outputs"])]
     values["env"] = {k: str(v) for k, v in values.get("env", {}).items()}
     return Config(root, **values)
 
@@ -103,10 +114,20 @@ def render(config: Config) -> str:
         f"remote_dir = {q(config.remote_dir)}",
         f"accelerator = {q(config.accelerator)}" if config.accelerator else '# accelerator = "NvidiaTeslaT4"',
         f"internet = {str(config.internet).lower()}",
+        "auto_up = true  # commands that need a session open one by themselves",
         "",
         "[sync]",
         "# .gitignore and .kagletignore are followed too",
         "ignore = []",
+        "",
+        "[run]",
+        "# Folders your code writes results to. They come back here during and after a run.",
+        'results = ["outputs"]',
+        "",
+        "[session]",
+        "# Done on every new session, because each one is an empty machine.",
+        "inputs = []  # e.g. uciml/iris, titanic",
+        'setup = ""  # e.g. pip install -q -r requirements.txt',
         "",
         "[run.env]",
         '# WANDB_MODE = "offline"',

@@ -115,7 +115,9 @@ class KaggleApi:
     ) -> dict[str, Any]:
         """Only calls that merely read are ever tried again."""
         body = {k: v for k, v in body.items() if v is not None}
-        for last in (False, True) if reads else (True,):
+        attempts, tries = [False, True] if reads else [True], [None] * 15
+        while attempts:
+            last = attempts.pop(0)
             try:
                 async with self.http.post(
                     f"{BASE}/v1/{service}/{method}", json=body, headers=headers, allow_redirects=False
@@ -126,6 +128,11 @@ class KaggleApi:
                     text = await reply.text()
                     return self._check(reply.status, text, method)
             except (aiohttp.ClientError, TimeoutError) as e:
+                if isinstance(e, aiohttp.ClientConnectorError) and tries:  # never sent: safe to try again
+                    tries.pop()
+                    attempts.append(last)
+                    await asyncio.sleep(1)
+                    continue
                 if not last:
                     await asyncio.sleep(1)
                     continue

@@ -75,3 +75,14 @@ def test_failures_are_one_json_object_and_hide_the_address(cli, tmp_path):
     wrong = cli.address.replace("/k/1/", "/k/2/")
     done = cli("connect", "--stdin", stdin=wrong, as_json=False, check=3)
     assert "ended" in done.stderr and "test-token" not in done.stdout + done.stderr
+
+
+def test_dev_says_when_the_session_has_ended(cli):
+    """Without a project file it must not open another one by itself."""
+    from kaglet.state import Route, Store
+
+    store = Store(cli.root)
+    route = store.load()
+    store.save(Route(route.base_url.replace("/k/1/", "/k/2/"), "2", route.kernel_id))
+    done = cli("dev", as_json=False)
+    assert done.returncode == 3 and "ended" in done.stderr

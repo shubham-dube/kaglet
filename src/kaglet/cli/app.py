@@ -15,15 +15,16 @@ import click
 
 from ..agent.link import AgentLink
 from ..config import Config, load
-from ..errors import KagletError
+from ..errors import KagletError, NotConnected
 from ..runtime import Runtime, saved_runtime
 from ..state import Store
+from . import opening
 from .output import Out
 
 
 class App:
-    def __init__(self, project: Path, as_json: bool, wait: float):
-        self.project, self.wait = project, wait
+    def __init__(self, project: Path, as_json: bool, wait: float, auto_up: bool = True):
+        self.project, self.wait, self.auto_up = project, wait, auto_up
         self.out = Out(as_json)
 
     @functools.cached_property
@@ -35,13 +36,26 @@ class App:
         return Store(self.config.root)
 
     @contextlib.asynccontextmanager
-    async def runtime(self) -> AsyncIterator[Runtime]:
-        async with saved_runtime(self.store) as runtime:
+    async def runtime(self, *, start: bool = False) -> AsyncIterator[Runtime]:
+        """The folder's session. `start`: this command makes sense on a new machine too, so open one if there is none."""
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                runtime = await stack.enter_async_context(saved_runtime(self.store))
+            except NotConnected:
+                if not (start and self.may_start):
+                    raise
+                await opening.start(self)
+                runtime = await stack.enter_async_context(saved_runtime(self.store))
             yield runtime
 
+    @property
+    def may_start(self) -> bool:
+        """Only in a folder that was made a project, so that a mistyped command elsewhere opens nothing."""
+        return self.auto_up and self.config.auto_up and self.config.exists
+
     @contextlib.asynccontextmanager
-    async def agent(self) -> AsyncIterator[AgentLink]:
-        async with self.runtime() as runtime:
+    async def agent(self, *, start: bool = False) -> AsyncIterator[AgentLink]:
+        async with self.runtime(start=start) as runtime:
             yield await runtime.agent(self.wait)
 
 

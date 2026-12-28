@@ -9,10 +9,11 @@ import click
 
 from ..config import parse_notebook
 from ..errors import RemoteError, UsageError
-from ..features import files, notebook
+from ..features import files, inputs, notebook
 from ..kaggle.api import KaggleApi
 from ..state import replace_file
 from .app import App, command
+from .opening import add_input
 
 
 @click.group("input")
@@ -23,20 +24,25 @@ def input_() -> None:
 @input_.command("add")
 @click.argument("handles", nargs=-1, required=True)
 @click.option("--kind", type=click.Choice(["dataset", "competition", "model", "notebook"]))
+@click.option("--save", "save_", is_flag=True, help="Also attach it to every later session of this project.")
 @command
-async def input_add(app: App, handles: tuple[str, ...], kind: str | None) -> None:
+async def input_add(app: App, handles: tuple[str, ...], kind: str | None, save_: bool) -> None:
     """Attach inputs to the running session: kaglet input add owner/dataset titanic
 
     owner/name is a dataset, a single name a competition, owner/model/framework/variation a model.
     """
+    if save_ and (kind or not app.config.exists):
+        raise UsageError("--save needs a kaglet.toml, and does not work with --kind.")
     added = []
-    async with app.agent() as agent:
+    async with app.agent(start=True) as agent:
         for handle in handles:
-            chosen = kind or {1: "competition", 2: "dataset"}.get(len(handle.split("/")), "model")
+            chosen = kind or inputs.kind_of(handle)
             app.out.say(f"Attaching {chosen} {handle}…")
-            reply = await agent.call("input.attach", kind=chosen, handle=handle, timeout=660)
-            added.append({"kind": chosen, "handle": handle, "path": reply.data["path"]})
-            app.out.done(reply.data["path"])
+            path = await inputs.attach(agent, handle, chosen)
+            added.append({"kind": chosen, "handle": handle, "path": path})
+            app.out.done(path)
+            if save_ and handle not in app.config.inputs and not add_input(app.config, handle):
+                app.out.warn(f"Please add {handle} to inputs in kaglet.toml yourself.")
     app.out.data["added"] = added
 
 

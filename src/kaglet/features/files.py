@@ -91,17 +91,28 @@ async def read(agent: AgentLink, remote: str) -> AsyncIterator[bytes]:
 
 
 async def download(
-    agent: AgentLink, remote: str, target: Path, *, force: bool = False, progress: Progress | None = None
+    agent: AgentLink,
+    remote: str,
+    target: Path,
+    *,
+    force: bool = False,
+    progress: Progress | None = None,
+    ours: str | None = None,
+    base: Path | None = None,
 ) -> bool:
-    """False if the local file was already the same. An unfinished download continues where it stopped."""
+    """False if the local file was already the same. An unfinished download continues where it stopped.
+
+    `ours` is the hash of what we saved there last time: that, a newer version may replace.
+    """
     info = (await agent.call("fs.stat", path=remote, sha=True, timeout=HASH_TIMEOUT)).data
     if info["type"] != "file":
         raise NotFound(f"Not a file: {remote}")
-    check_destination(target)
+    check_destination(target, base)
     if target.exists():
-        if target.is_file() and await asyncio.to_thread(sha_of, target) == info["sha256"]:
+        here = await asyncio.to_thread(sha_of, target) if target.is_file() else ""
+        if here == info["sha256"]:
             return False
-        if not force:
+        if not force and (not here or here != ours):
             raise Conflict(f"{target} is different here.", hint="Use --force to replace it, or -o to save elsewhere.")
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(f".{target.name}.{info['sha256'][:12]}.part")
@@ -142,9 +153,9 @@ def local_path(folder: Path, rel: str) -> Path:
     return folder.joinpath(*parts)
 
 
-def check_destination(target: Path) -> None:
-    """Refuse to write through a link that sits below the current folder."""
-    here = Path.cwd().resolve()
+def check_destination(target: Path, base: Path | None = None) -> None:
+    """Refuse to write through a link that sits below `base`, or else the current folder."""
+    here = (base or Path.cwd()).resolve()
     for folder in target.absolute().parents:
         if folder == here or not folder.is_relative_to(here):
             return

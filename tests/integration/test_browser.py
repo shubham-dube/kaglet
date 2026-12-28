@@ -12,6 +12,7 @@ from click.testing import CliRunner
 from kaglet.cli.main import cli
 from kaglet.errors import NotConnected
 from kaglet.kaggle import browser
+from kaglet.state import Route, Store
 
 pytestmark = pytest.mark.skipif(browser.find_browser() is None, reason="Chrome or Edge is not installed")
 HEADLESS = (
@@ -109,3 +110,45 @@ async def test_closing_the_window_is_noticed(site, monkeypatch):
     monkeypatch.setattr(browser.Browser, "go", go)
     with pytest.raises(NotConnected, match="closed"):
         await browser.open_session("me/nb", lambda _: None, timeout=20)
+
+
+def test_work_commands_open_and_reopen_the_folders_session(site, kernel, tmp_path):
+    """No session: one is opened. An ended session: another is opened, with the setup done again. Then: resumed."""
+    site.set()
+    mark = kernel[1]  # the testbed is shared
+    (tmp_path / "kaglet.toml").write_text(
+        'notebook = "me/nb"\n[session]\nsetup = "echo x >> /tmp/setup-MARK"\n[run]\nresults = ["outputs"]\n'.replace(
+            "MARK", mark
+        )
+    )
+    (tmp_path / "job.py").write_text(
+        "import os\nos.makedirs('outputs', exist_ok=True)\nopen('outputs/r.txt', 'w').write('7')"
+    )
+    said = []
+
+    def kaglet(*args, folder=tmp_path):
+        done = CliRunner().invoke(cli, ["-C", str(folder), *args])
+        said.append(done.output)
+        return done
+
+    assert kaglet("--no-up", "run", "job.py").exit_code == 3
+    assert kaglet("ls").exit_code == 3  # looking at files needs a session that already has some
+    done = kaglet("run", "job.py")
+    assert done.exit_code == 0 and "opening one" in done.output, done.output
+    assert (tmp_path / "outputs/r.txt").read_text() == "7"
+    assert "opening one" not in kaglet("run", "job.py").output  # resumed
+    store = Store(tmp_path)
+    route = store.load()
+    ended = Route(route.base_url.replace("/k/1/", "/k/2/"), "2", route.kernel_id, prepared=True)
+    store.save(ended)
+    inside = tmp_path / "deep"
+    inside.mkdir()
+    done = kaglet("sh", f"wc -l < /tmp/setup-{mark}", folder=inside)
+    assert done.exit_code == 0 and "opening one" in done.output, done.output
+    assert done.output.strip().endswith("2")
+    assert "test-token" not in "".join(said)
+    assert json.loads(kaglet("--json", "sessions").output)["sessions"][0]["folder"] == str(tmp_path)
+
+
+def test_a_folder_that_is_no_project_opens_nothing(site, tmp_path):
+    assert CliRunner().invoke(cli, ["-C", str(tmp_path), "sh", "ls"]).exit_code == 3

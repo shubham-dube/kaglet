@@ -41,7 +41,9 @@ class Out:
     def table(self, rows: list[list[str]], *head: str) -> None:
         if self.as_json:
             return
-        table = Table(*head, box=None, pad_edge=False, header_style="dim")
+        table = Table(box=None, pad_edge=False, header_style="dim")
+        for title in head:
+            table.add_column(title, overflow="fold")  # a path that is cut short is of no use
         for row in rows:
             table.add_row(*[redact(cell) for cell in row])
         self.console.print(table)

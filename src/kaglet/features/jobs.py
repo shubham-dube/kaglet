@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from ..agent.link import AgentLink
+from ..jupyter.client import RECONNECT_FOR
 
 PIECE = 256 * 1024
 
@@ -30,7 +31,9 @@ class Follow:
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         while True:
-            reply = await self.agent.call("job.read", id=self.id, offset=self.offset, length=PIECE, wait=20)
+            reply = await self.agent.call(
+                "job.read", id=self.id, offset=self.offset, length=PIECE, wait=20, timeout=RECONNECT_FOR + 60
+            )
             self.offset, self.exit, self.state = reply.data["offset"], reply.data["exit"], reply.data["state"]
             if reply.body:
                 yield reply.body
